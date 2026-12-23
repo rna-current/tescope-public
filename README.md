@@ -164,9 +164,9 @@ TEscope. See `docs/reference-data.md` for provenance and licensing notes.
 
 Please cite the archived release of the version you used. All archived
 versions: https://doi.org/10.5281/zenodo.24458255 (concept DOI; each version
-also has its own DOI on that Zenodo page). For example, version 0.2.1:
+also has its own DOI on that Zenodo page). For version 0.2.2:
 
-> Ha, H. (2026). TEscope (v0.2.1). Zenodo. https://doi.org/10.5281/zenodo.24458256
+> Ha, H. (2026). TEscope (v0.2.2). Zenodo. https://doi.org/10.5281/zenodo.25550699
 
 Machine-readable metadata: [`CITATION.cff`](CITATION.cff). Report the
 exact version (`tescope --version`) with any TEscope-derived figure.
