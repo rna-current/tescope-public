@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
-    QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
@@ -31,8 +30,10 @@ from ...core.loci import export_selection, import_selection, subset_result
 from ...core.loci.estimates import EstimateError, load_estimates, match_estimates
 from ...core.loci.selection import SelectionError
 from ...core.loci.subset import SubsetError
+from .elided import ElidedLabel
 
 _ID_COL = "locus_id"
+
 
 #: identity/class columns shown before per-signal columns
 _FIXED = [
@@ -43,6 +44,42 @@ _FIXED = [
     ("rm_id", "RM ID"),
     ("rm_id_fragments", "RM frags"),
 ]
+
+
+def _sort_key(val):
+    """Value Qt's proxy model can order.
+
+    pandas hands out numpy scalars (``numpy.int64`` for Length, RM ID,
+    observed bins…). Qt wraps those as opaque Python objects, for which
+    its sort comparison is undefined — the header arrow flipped but the
+    rows did not move. Native ``int``/``float``/``bool``/``str`` sort
+    correctly; missing numbers sort as -inf so they stay together.
+    """
+    if isinstance(val, np.generic):
+        val = val.item()
+    if isinstance(val, float) and np.isnan(val):
+        return float("-inf")
+    if isinstance(val, (bool, int, float, str)):
+        return val
+    return str(val)
+
+
+#: comparison canvas: height needed per continuous track (signal + support)
+_CANVAS_BASE_H, _CANVAS_PER_TRACK_H, _CANVAS_MAX_H = 140, 125, 520
+_CANVAS_STRIP_H = 70  # consensus-feature strip above the panels
+#: smallest comparison viewport (toolbar + a scrollable plot area). The
+#: figure keeps its authored size inside the viewport's scroll area
+#: (results._CanvasHolder), so the holder's MINIMUM need not grow with the
+#: track count; a per-track minimum (140 + 125 per track, up to 520) made
+#: the main window's minimum taller than a 150 %-scaled 1920x1080 work
+#: area (Windows LT-01, 2026-12-18: 38 physical px below the taskbar).
+_CANVAS_MIN_VIEW_H = 160
+#: height left to the (empty) comparison area while no subset is applied
+_CANVAS_IDLE_H = 110
+
+
+#: the only roles LocusTableModel.data answers (everything else is None)
+_CELL_ROLES = frozenset((Qt.DisplayRole, Qt.UserRole, Qt.ToolTipRole))
 
 
 class LocusTableModel(QAbstractTableModel):
@@ -67,6 +104,10 @@ class LocusTableModel(QAbstractTableModel):
                     unit = f" ({est_meta.get('units', '?')})"
                 cols.append((c, c.replace("est_", "estimate ") + unit))
         self._cols = cols
+        # the table is read-only once built: keep one Series per column
+        self._column = {k: self._df[k] for k in
+                        {c for c, _ in cols} | ({_ID_COL} & set(self._df.columns))}
+        self._display: dict[tuple[int, int], str] = {}
         self._tooltips = {
             "locus_id": "Stable locus ID: chrom:start-end(strand), "
                         "0-based half-open (machine key used by selection "
@@ -92,31 +133,49 @@ class LocusTableModel(QAbstractTableModel):
         return None
 
     def data(self, index, role=Qt.DisplayRole):
-        if not index.isValid():
+        # Only these three roles carry anything. A theme switch re-polishes
+        # the table; with ResizeToContents columns Qt then re-measures every
+        # cell, asking ~9 roles per cell each time (2.8 x 10^5 calls with the
+        # Loci tab open on the 60-copy demo: a 4.2 s GUI-thread stall,
+        # XVAL G03). Other roles return None before any lookup, as before.
+        if role not in _CELL_ROLES or not index.isValid():
             return None
-        key = self._cols[index.column()][0]
-        val = self._df.iloc[index.row()][key]
-        if role == Qt.UserRole:  # raw value for numeric sorting
-            if isinstance(val, float) and np.isnan(val):
-                return float("-inf")  # sort missing last/first consistently
-            return val
+        row, col = index.row(), index.column()
         if role == Qt.DisplayRole:
-            if isinstance(val, float):
-                if np.isnan(val):
-                    # missing evidence — explicitly not a zero
-                    return "unavailable"
-                if key == "consensus_coverage":
-                    return f"{val:.1%}"
-                return f"{val:.4g}"
-            return str(val)
-        if role == Qt.ToolTipRole and isinstance(val, float) and np.isnan(val):
+            text = self._display.get((row, col))
+            if text is None:
+                text = self._display[(row, col)] = self._display_text(row, col)
+            return text
+        key = self._cols[col][0]
+        # One cell straight from its column. ``iloc[row][key]`` built a
+        # whole mixed-dtype row per cell; a theme switch re-polishes the
+        # table and asks for ~10^5 cells, which froze the window for
+        # ~16 s after a run (PERF-01). Same scalar, same type.
+        val = self._column[key].iat[row]
+        if role == Qt.UserRole:  # raw value for numeric sorting
+            return _sort_key(val)
+        if isinstance(val, float) and np.isnan(val):  # ToolTipRole
             return ("No evidence for this locus in this column "
                     "(missing/unsupported — NOT an observed zero).")
         return None
 
+    def _display_text(self, row: int, col: int) -> str:
+        """Display string of one cell (memoized by ``data``: the model is
+        read-only once built, so a cell's text never changes)."""
+        key = self._cols[col][0]
+        val = self._column[key].iat[row]
+        if isinstance(val, float):
+            if np.isnan(val):
+                # missing evidence — explicitly not a zero
+                return "unavailable"
+            if key == "consensus_coverage":
+                return f"{val:.1%}"
+            return f"{val:.4g}"
+        return str(val)
+
     # helpers --------------------------------------------------------------
     def locus_id_at(self, source_row: int) -> str:
-        return str(self._df.iloc[source_row][_ID_COL])
+        return str(self._column[_ID_COL].iat[source_row])
 
     def copy_position_at(self, source_row: int) -> int:
         """Positional row in result.copies order."""
@@ -135,6 +194,7 @@ class LociTab(QWidget):
         self.result = None
         self.model: LocusTableModel | None = None
         self.subset = None  # applied SubsetResult | None
+        self._subset_compare = False
         self._estimates_file = ""
         self._inspector = None
         # loaded-project state carried until the next run produces a result
@@ -142,6 +202,12 @@ class LociTab(QWidget):
         self._pending_applied = False
 
         lay = QVBoxLayout(self)
+        # Keep a little more height for the plot on short, scaled screens.
+        # This trims only whitespace; controls retain their native size
+        # hints and the plot remains scrollable (values Windows-tested in
+        # the 2026-12-18 layout-tweak candidate).
+        lay.setContentsMargins(9, 6, 9, 6)
+        lay.setSpacing(4)
 
         top = QHBoxLayout()
         self.search_edit = QLineEdit()
@@ -178,7 +244,6 @@ class LociTab(QWidget):
         self.proxy.setFilterKeyColumn(-1)  # all columns
         self.table.setModel(self.proxy)
 
-        actions = QHBoxLayout()
         self.analyze_btn = QPushButton("Analyze selected loci")
         self.analyze_btn.setToolTip(
             "EXPLICIT action: aggregate only the selected loci "
@@ -193,24 +258,36 @@ class LociTab(QWidget):
         self.export_sel_btn = QPushButton("Export selection…")
         self.import_sel_btn = QPushButton("Import selection…")
         self.export_fig_btn = QPushButton("Export figure…")
-        for b in (self.analyze_btn, self.compare_btn, self.clear_btn,
-                  self.export_sel_btn, self.import_sel_btn,
-                  self.export_fig_btn):
-            actions.addWidget(b)
-        actions.addStretch(1)
-        lay.addLayout(actions)
+        # reflowing row (RC5-02): six buttons in one row set a 732 px
+        # minimum for the whole results area
+        from .flow import flow_row, group
 
-        self.status = QLabel("Run an analysis to list its loci.")
+        self.actions_row = flow_row(
+            group(self.analyze_btn, self.compare_btn, self.clear_btn),
+            group(self.export_sel_btn, self.import_sel_btn, self.export_fig_btn))
+        lay.addWidget(self.actions_row)
+
+        # one line, elided; the full message (export paths) in the tooltip
+        # (Windows LT-02: a wrapped long path hid the plot's x-axis title
+        # and horizontal scrollbar in a short window)
+        self.status = ElidedLabel("Run an analysis to list its loci.")
         self.status.setObjectName("hintLabel")
-        self.status.setWordWrap(True)
 
         split = QSplitter(Qt.Vertical)
         split.addWidget(self.table)
         from .results import _CanvasHolder  # shared canvas container
 
-        self.canvas = _CanvasHolder(result_provider=lambda: self.result)
+        # set by ResultsView: confirmation before exporting the shown result
+        self.export_guard = None
+        self.canvas = _CanvasHolder(result_provider=lambda: self.result,
+                                    guard=self._guard_ok)
         split.addWidget(self.canvas)
-        split.setSizes([380, 240])
+        split.setChildrenCollapsible(False)
+        split.setStretchFactor(0, 1)
+        split.setStretchFactor(1, 2)
+        split.setSizes([520, _CANVAS_IDLE_H])
+        self.table.setMinimumHeight(120)
+        self._split = split
         lay.addWidget(split, 1)
         lay.addWidget(self.status)
 
@@ -239,6 +316,7 @@ class LociTab(QWidget):
             self.model = None
             self.proxy.setSourceModel(None)
             self._set_enabled(False)
+            self.canvas.set_figure(None)
             self.status.setText("Run an analysis to list its loci.")
             return
         if result.config.loci.estimates_file:
@@ -249,6 +327,7 @@ class LociTab(QWidget):
         self.proxy.setSourceModel(self.model)
         self._set_enabled(True)
         self.canvas.set_figure(None)
+        self._release_canvas()
         self.table.selectionModel().selectionChanged.connect(
             lambda *_: self._update_status())
         # restore a persisted selection (stale IDs are reported)
@@ -338,29 +417,74 @@ class LociTab(QWidget):
         # persist the explicit state for reproducibility (project save)
         self.result.config.loci.selected = list(self.subset.locus_ids)
         self.result.config.loci.subset_applied = True
+        self._subset_compare = compare
+        self._render_subset()
+        self._update_status()
+
+    def _render_subset(self) -> None:
         from ...plotting.profiles import build_subset_comparison
         from ...plotting.style import publication_style
 
         with publication_style():
             fig = build_subset_comparison(self.result, self.subset,
-                                          compare=compare)
+                                          compare=self._subset_compare)
         self.canvas.set_figure(fig)
-        self._update_status()
+        has_strip = bool(fig.axes) and hasattr(fig.axes[0],
+                                               "_tescope_feature_labels")
+        self._fit_canvas(len(fig.axes) // 2, strip=has_strip)
+
+    def redraw_subset(self) -> None:
+        """Re-render an applied subset figure with the current style
+        (Style dialog Apply) — display only, the subset is not recomputed."""
+        if self.result is not None and self.subset is not None \
+                and self.canvas.canvas is not None:
+            self._render_subset()
+
+    def _fit_canvas(self, n_tracks: int, strip: bool = False) -> None:
+        """Give the comparison plot the height its panels need (each
+        track = signal + copy-support panel); the table yields space and
+        scrolls. At the default window size two tracks used to be
+        squeezed until labels and ticks overlapped.
+
+        The track-based height and a feature strip only set the PREFERRED
+        plot share of the splitter. The minimum is a fixed viewport
+        (``_CANVAS_MIN_VIEW_H``): a larger minimum would make the main
+        window grow past a small or high-DPI screen, and the plot scrolls
+        inside its viewport instead."""
+        floor = min(_CANVAS_BASE_H + _CANVAS_PER_TRACK_H * max(1, n_tracks),
+                    _CANVAS_MAX_H)
+        need = min(floor + (_CANVAS_STRIP_H if strip else 0), _CANVAS_MAX_H)
+        self.canvas.setMinimumHeight(min(floor, _CANVAS_MIN_VIEW_H))
+        total = sum(self._split.sizes()) or (need + 200)
+        self._split.setSizes([max(120, total - need), need])
+
+    def _release_canvas(self) -> None:
+        """No subset figure: hand the space back to the locus table."""
+        self.canvas.setMinimumHeight(0)
+        total = sum(self._split.sizes())
+        if total > 0:
+            self._split.setSizes([max(120, total - _CANVAS_IDLE_H), _CANVAS_IDLE_H])
 
     def _clear_subset(self) -> None:
         self.subset = None
         if self.result is not None:
             self.result.config.loci.subset_applied = False
         self.canvas.set_figure(None)
+        self._release_canvas()
         self._update_status()
 
     # -- selection files ----------------------------------------------------
+
+    def _guard_ok(self) -> bool:
+        return self.export_guard is None or bool(self.export_guard())
 
     def _export_selection(self) -> None:
         ids = self.selected_locus_ids()
         if not ids:
             QMessageBox.information(self, "Nothing selected",
                                     "Select loci to export first.")
+            return
+        if not self._guard_ok():
             return
         path, _ = QFileDialog.getSaveFileName(
             self, "Export locus selection", "selection.yaml",
@@ -447,6 +571,8 @@ class LociTab(QWidget):
             return
         from .results import _EXPORT_FORMATS, _resolve_export
 
+        if not self._guard_ok():
+            return
         path, chosen = QFileDialog.getSaveFileName(
             self, "Export subset figure", "tescope_subset.png",
             ";;".join(f"{f.upper()} (*.{f})" for f in _EXPORT_FORMATS))
@@ -502,6 +628,20 @@ class LociTab(QWidget):
             parent.highlight_locus_in_heatmap(locus_id)
 
     # -- config round-trip --------------------------------------------------
+
+    def reset_project_state(self) -> None:
+        """Project switch: nothing of the previous project's locus state
+        (selection, applied subset, estimate table, filter text, sort
+        order) may reach the next project."""
+        self.subset = None
+        self._estimates_file = ""
+        self._pending_selected = []
+        self._pending_applied = False
+        self.search_edit.clear()
+        self.table.horizontalHeader().setSortIndicator(-1, Qt.AscendingOrder)
+        self.proxy.sort(-1)
+        self.canvas.set_figure(None)
+        self._release_canvas()
 
     def apply_loci_config(self, lcfg) -> None:
         """Project-load path (no result yet): stash for the next run."""

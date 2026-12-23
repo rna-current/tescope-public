@@ -21,6 +21,7 @@ fails with every problem listed.
 from __future__ import annotations
 
 import gzip
+import hashlib
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -68,6 +69,24 @@ class FeatureFileResult:
     format: str  # "tsv" | "bed" | "gff3"
     features: list[RichFeature] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # provenance (recorded verbatim, never interpreted): SHA-256 of the
+    # file bytes as read, and free-text '#' comment lines of a template TSV
+    sha256: str = ""
+    comments: list[str] = field(default_factory=list)
+
+    def provenance(self) -> dict:
+        """Source record of this file for results, sidecars and projects."""
+        return {
+            "path": self.path,
+            "file_name": Path(self.path).name,
+            "sha256": self.sha256,
+            "format": self.format,
+            "target": self.target,
+            "reference": self.reference,
+            "source_convention": self.source_convention,
+            "n_features": len(self.features),
+            "comments": list(self.comments),
+        }
 
     def consensus_features(self) -> list[ConsensusFeature]:
         """Convert to the existing user-feature lane (consensus target)."""
@@ -121,6 +140,14 @@ def _open_text(path: Path):
     return open(path, encoding="utf-8")
 
 
+def file_sha256(path: str | Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def parse_feature_file(path: str) -> FeatureFileResult:
     p = Path(path)
     if not p.exists():
@@ -128,10 +155,13 @@ def parse_feature_file(path: str) -> FeatureFileResult:
     name = p.name.lower()
     base = name[:-3] if name.endswith(".gz") else name
     if base.endswith((".gff3", ".gff")):
-        return _parse_gff3(p)
-    if base.endswith(".bed"):
-        return _parse_bed(p)
-    return _parse_template_tsv(p)
+        result = _parse_gff3(p)
+    elif base.endswith(".bed"):
+        result = _parse_bed(p)
+    else:
+        result = _parse_template_tsv(p)
+    result.sha256 = file_sha256(p)
+    return result
 
 
 def _finish(result: FeatureFileResult, errors: list[str]) -> FeatureFileResult:
@@ -184,6 +214,7 @@ def _parse_template_tsv(p: Path) -> FeatureFileResult:
                 "a .bed, or a .gff3 file (see docs/feature-import.md)"
             )
         directives: dict[str, str] = {}
+        comments: list[str] = []
         header: list[str] | None = None
         rows: list[tuple[int, list[str]]] = []
         for lineno, line in enumerate(fh, start=2):
@@ -195,6 +226,9 @@ def _parse_template_tsv(p: Path) -> FeatureFileResult:
                 directives[m.group(1).lower()] = m.group(2)
                 continue
             if line.startswith("#"):
+                text = line.lstrip("#").strip()
+                if text:
+                    comments.append(text)
                 continue
             if header is None:
                 header = line.split("\t")
@@ -234,6 +268,7 @@ def _parse_template_tsv(p: Path) -> FeatureFileResult:
         reference=directives.get("reference", ""),
         source_convention="0-based half-open (template)",
         format="tsv",
+        comments=comments,
     )
     errors: list[str] = []
     idx = {h: i for i, h in enumerate(header)}

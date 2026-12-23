@@ -1,26 +1,55 @@
-# TEscope 0.2.1 — release notes
+# TEscope 0.2.2 — release notes
 
-Stable release; **use this version instead of 0.2.0.** Two defects of
-0.2.0 are corrected:
+0.2.2 adds the consensus-feature strip and corrects the problems found by
+validation of the published 0.2.1 Windows build and of the 0.2.2 release
+candidates on Windows, macOS and Linux. On the offline acceptance inputs,
+0.2.2 reproduces the 16 canonical tables of the 0.2.1 acceptance pack
+byte for byte; this was checked for those inputs only.
 
-1. **GUI reproducibility.** A project opened with *File ▸ Open project*
-   lost the settings that have no GUI control — most importantly the
-   aggregation bin size — and ran with the defaults (10-bp bins), so a
-   GUI run did not reproduce the command-line run of the same project
-   file. Opened projects now keep these settings (regression test
-   added). Command-line runs were never affected.
-2. **Linux bundle.** The 0.2.0 bundle was built on a newer build image
-   than documented and required glibc 2.43 (it does not start on
-   Rocky/RHEL 10 or Ubuntu 24.04). The bundle is now built on a pinned
-   image (glibc 2.39) and the build fails if that requirement is
-   exceeded. A bundle built by this workflow from this exact commit was
-   started on Rocky Linux 10.1 and driven through the real-data example
-   (open project, run, Loci tab with applied subset, figure export) by
-   synthetic keyboard and mouse input before the version was tagged.
+## Added in 0.2.2
 
-Archived at
-https://doi.org/10.5281/zenodo.24458256 (source, offline acceptance
-pack, User Guide).
+- **Consensus-feature strip**: a lane of user-defined or database features
+  drawn above profiles and subset comparisons on the consensus axis, with
+  readable labels. User-defined features are hatched and labelled as not
+  database-verified, and the feature file with its SHA-256 is recorded in
+  the figure's provenance sidecar.
+- **Figure typography**: font family (Auto plus the fonts the renderer can
+  use), bold, italic and text colour; the font actually drawn is reported
+  separately from glyph-fallback fonts.
+
+## Corrected since 0.2.1
+
+- **Reopening a project** — every input path in a project file (signal
+  tracks, consensus FASTA, feature files, locus-estimate table) is now
+  resolved against the project file, and a project's
+  `user_features_file` is kept by the GUI. Before, a project with a
+  relative FASTA path opened from the GUI could not find its sequence
+  and its feature file was dropped.
+- **No state leaks between projects** — opening a project discards the
+  previous result, locus selection, applied subset, locus filter and
+  sort order, and the TE search text. Before, the previous project's
+  applied subset could be written into the next project's
+  `analysis.yaml`, and a leftover search could block the new project's
+  repeat ("repeat.name is required").
+- **Locus table** — numeric columns (Length, RM ID, observed bins…)
+  sort numerically.
+- **Subset comparison plot** — gets the height its panels need at the
+  default window size; long track names wrap.
+- **SVG and PDF figure export in the packaged builds** — the 0.2.0 and
+  0.2.1 installers/bundles lacked the SVG and PDF writers, so these
+  exports produced no file and no message (PNG worked; the Python wheel
+  was not affected). Every export now ends with a confirmation or an
+  error dialog.
+- **About dialog** — buttons are no longer clipped.
+- **Reference download** — the server certificate is verified with the
+  operating system's trust store and, if that fails, with a bundled CA
+  bundle (0.2.1 on Windows could fail with "unable to get local issuer
+  certificate"). Verification is never disabled. On failure the message
+  explains how to install the same file with *Import custom…*.
+- New `self-test` (packaged app: `TEscope --self-test <dir>`; wheel:
+  `tescope self-test <dir>`) checks the export writers and certificate
+  sources; the build pipeline runs it on every packaged executable.
+- Documentation rewritten for first-time users of the packaged builds.
 
 ## Highlights of the 0.2 line
 
@@ -42,13 +71,19 @@ pack, User Guide).
 
 ## Validation scope
 
-| evidence | what it is | what it is not |
+Before release, the source of this version was tested on three systems with
+the same offline acceptance inputs (synthetic test data):
+
+| system | what ran | result |
 |---|---|---|
-| Test suite (unit + synthetic golden end-to-end) | run on Linux, Windows and macOS runners (Python 3.10 and 3.12) for the release commit | — |
-| Linux x86_64 bundle | CI build on a pinned glibc-2.39 image with an automated glibc-requirement check; start under Xvfb with the real xcb platform; a pre-release build of the same commit was run on Rocky Linux 10.1 (scripted input, not a human session) | other distributions untested; needs glibc ≥ 2.39 |
-| Windows x86_64 installer / portable zip | CI build; the installer is executed silently and the installed app is started (automated, offscreen) | **no interactive validation on a physical Windows PC** |
-| macOS arm64 app | CI build and offscreen start; ad-hoc signature | **not notarized; no interactive validation on a physical Mac; Intel Macs unsupported** |
-| Wheel / sdist | clean-environment install; relocated offline acceptance pack (all canonical tables must match) | — |
+| Windows 11 x86_64, Python 3.12 | automated tests; command-line and scripted-GUI analyses; observed GUI checks | tests pass (BAM-dependent tests skipped: pysam was not installed); all canonical tables match; two observed checks failed (slow theme switch with the Loci tab open; Locus Inspector frame 1 px below the work area) |
+| Linux x86_64, Python 3.12 | automated tests; command-line and scripted-GUI analyses | tests pass; all canonical tables match |
+| macOS arm64, Python 3.12 | the same, on the previous release candidate (GUI table-model speed and UTF-8 handling changed afterwards; analysis code unchanged) | tests pass; all canonical tables match; only start and quit were checked by eye |
+
+Observed GUI checks were carried out by AI agents on remote or virtual
+desktops; they are not human usability testing. Packaged builds are tested
+separately from the source; the checks done on each packaged build are listed
+on the release page.
 
 Builds are **unsigned**: expect SmartScreen / Gatekeeper warnings
 (macOS: right-click ▸ Open once).
@@ -63,13 +98,19 @@ Builds are **unsigned**: expect SmartScreen / Gatekeeper warnings
   RepeatMasker hit.
 - Scientific interpretation requires the per-bin support tracks; see
   `docs/limitations.md`.
+- BAM/CRAM input is unavailable on Windows (pysam has no Windows build).
+- On Windows, switching the theme with the Loci tab open can take several
+  seconds, and after reopening, the Locus Inspector frame can end 1 px below
+  the screen's work area (controls remain visible).
+- Python 3.10–3.13 only; packaged builds are x86_64 (Windows, Linux) and
+  arm64 (macOS) and are unsigned.
 
 ## Verify a download
 
-    sha256sum -c TEscope-0.2.1-<platform>.<ext>.sha256
+    sha256sum -c TEscope-<version>-<platform>.<ext>.sha256
 
 Then run the synthetic acceptance pack
-(`tescope-acceptance-pack-0.2.1.tar.gz`): `python verify.py` inside the
+(`tescope-acceptance-pack-<version>.tar.gz`): `python verify.py` inside the
 unpacked directory, with the `tescope` CLI installed. All canonical
 tables must match.
 

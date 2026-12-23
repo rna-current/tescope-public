@@ -24,15 +24,18 @@ recorded in config/provenance/QC, never silent.
 from __future__ import annotations
 
 import os
+import sys
 
 import numpy as np
 
 from .base import ContinuousTrack, TrackKind, TrackMeta
 
+PYSAM_IMPORT_ERROR = ""  # underlying reason when pysam is unusable
 try:  # pragma: no cover - import probing
     import pysam  # type: ignore
-except ImportError:  # pragma: no cover
+except (ImportError, OSError) as _e:  # pragma: no cover
     pysam = None
+    PYSAM_IMPORT_ERROR = f"{type(_e).__name__}: {_e}"
 
 
 class BamCoverageError(RuntimeError):
@@ -41,6 +44,33 @@ class BamCoverageError(RuntimeError):
 
 def bam_available() -> bool:
     return pysam is not None
+
+
+def bam_unavailable_message(*, frozen: bool | None = None,
+                            platform: str | None = None,
+                            import_error: str | None = None) -> str:
+    """Why BAM/CRAM cannot be read here, phrased for how TEscope is run.
+
+    The 0.2.2rc2 Linux bundle shipped without pysam and told users to
+    'install tescope[bam]' — advice that cannot apply to a packaged app
+    (D02, 2026-12-15). The underlying import error is kept for reports.
+    """
+    frozen = getattr(sys, "frozen", False) if frozen is None else frozen
+    platform = sys.platform if platform is None else platform
+    err = PYSAM_IMPORT_ERROR if import_error is None else import_error
+    detail = f" [pysam import: {err}]" if err else ""
+    if platform.startswith("win"):
+        return ("BAM/CRAM input is not supported on Windows (pysam has no "
+                "Windows release). Convert the alignments to bigWig coverage "
+                "(for example deepTools bamCoverage) and add that file "
+                "instead." + detail)
+    if frozen:
+        return ("BAM/CRAM support is missing from this packaged TEscope "
+                "build: pysam could not be loaded. This is a packaging "
+                "defect — please report it. Meanwhile use bigWig coverage, "
+                "or the Python wheel installed with the [bam] extra." + detail)
+    return ("BAM/CRAM support requires pysam: install the [bam] extra, e.g. "
+            "pip install 'tescope[bam]'." + detail)
 
 
 class BamCoverageTrack(ContinuousTrack):
@@ -71,10 +101,7 @@ class BamCoverageTrack(ContinuousTrack):
         self.mapping_method = mapping_method
         self.unique_mapq = int(unique_mapq)
         if pysam is None:
-            raise BamCoverageError(
-                "BAM/CRAM support requires pysam (install tescope[bam]); "
-                "pysam publishes no Windows wheels — use bigWig coverage on Windows"
-            )
+            raise BamCoverageError(bam_unavailable_message())
         path = meta.path
         if not os.path.exists(path):
             raise FileNotFoundError(path)

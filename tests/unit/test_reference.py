@@ -100,5 +100,5 @@ class TestStore:
 
     def test_provenance_json_is_valid(self, golden_store):
         p = golden_store.assembly_dir("testasm") / "provenance.json"
-        data = json.loads(p.read_text())
+        data = json.loads(p.read_text(encoding="utf-8"))
         assert data["assembly"] == "testasm"

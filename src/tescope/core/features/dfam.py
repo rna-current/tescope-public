@@ -34,6 +34,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
+from ..net import urlopen_verified
 from .model import (
     SOURCE_DATABASE,
     Compatibility,
@@ -63,7 +64,7 @@ class DfamClient:
             url += "?" + urllib.parse.urlencode(params)
         req = urllib.request.Request(url, headers={"User-Agent": "TEscope"})
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with urlopen_verified(req, timeout=self.timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
             raise DfamError(f"Dfam API request failed ({url}): {e}") from e
@@ -74,7 +75,7 @@ class DfamClient:
             url += "?" + urllib.parse.urlencode(params)
         req = urllib.request.Request(url, headers={"User-Agent": "TEscope"})
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with urlopen_verified(req, timeout=self.timeout) as resp:
                 return resp.read().decode("utf-8")
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
             raise DfamError(f"Dfam API request failed ({url}): {e}") from e

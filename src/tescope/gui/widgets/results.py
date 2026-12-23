@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -43,14 +44,38 @@ class _ProvenanceToolbar(NavigationToolbar2QT):
     plain save.
     """
 
-    def __init__(self, canvas, parent, result_provider=None):
+    def __init__(self, canvas, parent, result_provider=None, guard=None):
         super().__init__(canvas, parent)
         self._result_provider = result_provider
+        self._guard = guard
+
+    def changeEvent(self, event):  # noqa: N802 - Qt override
+        """Recolour the tool icons when the theme changes (MAC-02).
+
+        matplotlib < 3.11 picks black or white icons once, from the palette
+        at construction, so a live View > Theme switch kept the old colour.
+        Re-requesting the icons is harmless on 3.11+, whose icon engine
+        already re-reads the palette on every paint.
+        """
+        super().changeEvent(event)
+        if event.type() in (QEvent.PaletteChange, QEvent.StyleChange):
+            self._refresh_icons()
+
+    def _refresh_icons(self) -> None:
+        actions = getattr(self, "_actions", None)
+        if not actions:
+            return  # still inside NavigationToolbar2QT.__init__
+        for _text, _tip, image_file, callback in self.toolitems:
+            action = actions.get(callback) if image_file else None
+            if action is not None:
+                action.setIcon(self._icon(image_file + ".png"))
 
     def save_figure(self, *args):  # noqa: D102 - matplotlib signature
         result = self._result_provider() if self._result_provider else None
         if result is None:
             return super().save_figure(*args)
+        if self._guard is not None and not self._guard():
+            return None
         path, chosen = QFileDialog.getSaveFileName(
             self.parent(), "Save figure (with provenance sidecar)",
             "tescope_figure.png",
@@ -72,7 +97,7 @@ class _CanvasHolder(QWidget):
     deliberately untouched by the application theme.
     """
 
-    def __init__(self, parent=None, result_provider=None):
+    def __init__(self, parent=None, result_provider=None, guard=None):
         super().__init__(parent)
         self.setObjectName("canvasFrame")
         self.setAttribute(Qt.WA_StyledBackground, True)
@@ -81,37 +106,75 @@ class _CanvasHolder(QWidget):
         self.canvas: FigureCanvasQTAgg | None = None
         self.toolbar: NavigationToolbar2QT | None = None
         self._result_provider = result_provider
-        self._placeholder = QLabel(
-            "Select a genome and TE, add signal tracks, then Run analysis."
-        )
-        self._placeholder.setObjectName("hintLabel")
-        self._placeholder.setAlignment(Qt.AlignCenter)
-        self._lay.addWidget(self._placeholder, 1)
+        self._guard = guard
+        self._scroll = QScrollArea()
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QScrollArea.NoFrame)
+        self._scroll.hide()
+        self._lay.addWidget(self._scroll, 1)
+        self._placeholder = None
+        self._show_placeholder(
+            "Select a genome and TE, add signal tracks, then Run analysis.")
 
-    def set_figure(self, fig) -> None:
+    def hasHeightForWidth(self) -> bool:  # noqa: N802 - Qt override
+        """The plot area absorbs spare height; its word-wrapped placeholder
+        must not put the whole tab into height-for-width layout, where Qt
+        squeezes the control rows instead of the plot (RC5-02)."""
+        return False
+
+    def _show_placeholder(self, text: str) -> None:
+        if self._placeholder is None:
+            self._placeholder = QLabel()
+            self._placeholder.setObjectName("hintLabel")
+            self._placeholder.setAlignment(Qt.AlignCenter)
+            self._placeholder.setWordWrap(True)
+            self._lay.addWidget(self._placeholder, 1)
+        self._placeholder.setText(text)
+
+    def placeholder_text(self) -> str:
+        return "" if self._placeholder is None else self._placeholder.text()
+
+    def set_figure(self, fig, message: str = "") -> None:
         if self._placeholder is not None:
             self._lay.removeWidget(self._placeholder)
             self._placeholder.deleteLater()
             self._placeholder = None
         if self.canvas is not None:
             self._lay.removeWidget(self.toolbar)
-            self._lay.removeWidget(self.canvas)
+            self._scroll.takeWidget()
+            self._scroll.hide()
+            # hide at once: deleteLater() only takes effect when control
+            # returns to the event loop, and a replaced canvas must never
+            # show through beneath the new one in the meantime
+            self.toolbar.hide()
+            self.canvas.hide()
             self.toolbar.deleteLater()
             self.canvas.deleteLater()
             self.canvas = None
             self.toolbar = None
         if fig is None:
+            if message:
+                self._show_placeholder(message)
             return
         self.canvas = FigureCanvasQTAgg(fig)
+        # Preserve the authored figure size in logical pixels. A small window
+        # scrolls over the plot rather than collapsing axes or clipping titles.
+        # This minimum belongs to the scroll content, never the main window.
+        self.canvas.setMinimumSize(self.canvas.sizeHint())
         self.toolbar = _ProvenanceToolbar(
-            self.canvas, self, result_provider=self._result_provider)
-        self._lay.addWidget(self.toolbar)
-        self._lay.addWidget(self.canvas, 1)
+            self.canvas, self, result_provider=self._result_provider,
+            guard=self._guard)
+        self._lay.insertWidget(0, self.toolbar)
+        self._scroll.setWidget(self.canvas)
+        self._scroll.show()
         self.canvas.draw_idle()
 
 
 
 _EXPORT_FORMATS = ("png", "svg", "pdf")
+
+NO_RESULT_MESSAGE = ("No result is shown for the current settings — "
+                     "Run analysis to compute one.")
 
 
 def _resolve_export(path: str, chosen: str) -> tuple:
@@ -132,89 +195,88 @@ class ResultsView(QTabWidget):
         super().__init__(parent)
         self.result: AnalysisResult | None = None
         self._current_fig = None
+        # Called before any export of the shown result; returns False to
+        # cancel (X01: the main window asks for confirmation when the
+        # left-panel inputs no longer match the shown analysis).
+        self.export_guard = None
 
         # Profile tab
         profile_tab = QWidget()
         lay = QVBoxLayout(profile_tab)
         lay.setContentsMargins(10, 8, 10, 10)
         lay.setSpacing(8)
-        controls = QHBoxLayout()
-        controls.setSpacing(8)
-        controls.addWidget(QLabel("View:"))
+        # Control rows reflow onto further lines when the window is narrow
+        # (RC5-02 / RC5-LINUX-UI-01: one fixed row made the main window
+        # wider than a 150 %-scaled 1920x1080 screen). Labels stay with
+        # their controls and are never truncated.
+        from PySide6.QtWidgets import QLineEdit
+
+        from .flow import WrappedLabel, flow_row, group
+
         self.mode_combo = QComboBox()
         self.mode_combo.addItems(["stacked", "overlay", "fragments"])
-        controls.addWidget(self.mode_combo)
-        controls.addWidget(QLabel("Y axis:"))
         self.yaxis_combo = QComboBox()
         self.yaxis_combo.addItems(["independent", "shared"])
-        controls.addWidget(self.yaxis_combo)
-        controls.addWidget(QLabel("Normalize:"))
         self.norm_combo = QComboBox()
         self.norm_combo.addItems(["none", "zscore", "minmax"])
-        controls.addWidget(self.norm_combo)
         self.sem_check = QCheckBox("SEM band")
         self.sem_check.setChecked(True)
-        controls.addWidget(self.sem_check)
         self.reps_check = QCheckBox("Replicates")
-        controls.addWidget(self.reps_check)
-        controls.addStretch(1)
-        style_btn = QPushButton("Style…")
-        style_btn.clicked.connect(self._open_style_dialog)
-        controls.addWidget(style_btn)
-        export_fig = QPushButton("Export figure…")
-        export_fig.clicked.connect(self._export_figure)
-        controls.addWidget(export_fig)
-        export_data = QPushButton("Export data…")
-        export_data.clicked.connect(self._export_data)
-        controls.addWidget(export_data)
-        lay.addLayout(controls)
+        self.style_btn = QPushButton("Style…")
+        self.style_btn.clicked.connect(self._open_style_dialog)
+        self.export_fig_btn = QPushButton("Export figure…")
+        self.export_fig_btn.clicked.connect(self._export_figure)
+        self.export_data_btn = QPushButton("Export data…")
+        self.export_data_btn.clicked.connect(self._export_data)
+        self.controls_row = flow_row(
+            group(QLabel("View:"), self.mode_combo),
+            group(QLabel("Y axis:"), self.yaxis_combo),
+            group(QLabel("Normalize:"), self.norm_combo),
+            group(self.sem_check, self.reps_check, spacing=10),
+            group(self.style_btn, self.export_fig_btn, self.export_data_btn,
+                  spacing=8))
+        lay.addWidget(self.controls_row)
 
         # -- consensus browser row: navigation + sequence functions -------
         # (display-only interaction; capability-gated per current result)
-        from PySide6.QtWidgets import QLineEdit
-
-        nav_row = QHBoxLayout()
-        nav_row.setSpacing(8)
-        nav_row.addWidget(QLabel("Go to:"))
         self.goto_edit = QLineEdit()
         self.goto_edit.setPlaceholderText("e.g. 4127 or 4000-4500 (1-based)")
         self.goto_edit.setMaximumWidth(180)
         self.goto_edit.returnPressed.connect(self._go_to)
-        nav_row.addWidget(self.goto_edit)
         self.full_btn = QPushButton("Full view")
         self.full_btn.setToolTip("Show the whole consensus (also: toolbar Home)")
         self.full_btn.clicked.connect(lambda: self.navigator.full_view())
-        nav_row.addWidget(self.full_btn)
         self.seq_check = QCheckBox("Show sequence")
         self.seq_check.toggled.connect(self._toggle_sequence)
-        nav_row.addWidget(self.seq_check)
         self.copy_seq_btn = QPushButton("Copy sequence")
         self.copy_seq_btn.clicked.connect(self._copy_sequence)
-        nav_row.addWidget(self.copy_seq_btn)
         self.fasta_btn = QPushButton("Export FASTA…")
         self.fasta_btn.clicked.connect(self._export_fasta)
-        nav_row.addWidget(self.fasta_btn)
-        nav_row.addWidget(QLabel("Search:"))
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText("ACGTN… (N = any)")
         self.search_edit.setMaximumWidth(140)
         self.search_edit.returnPressed.connect(self._search_sequence)
-        nav_row.addWidget(self.search_edit)
         self.hits_combo = QComboBox()
         self.hits_combo.setMinimumWidth(130)
         self.hits_combo.activated.connect(self._go_to_hit)
-        nav_row.addWidget(self.hits_combo)
-        nav_row.addStretch(1)
-        lay.addLayout(nav_row)
+        self.nav_row = flow_row(
+            group(QLabel("Go to:"), self.goto_edit, self.full_btn),
+            group(self.seq_check, self.copy_seq_btn, self.fasta_btn),
+            group(QLabel("Search:"), self.search_edit, self.hits_combo))
+        lay.addWidget(self.nav_row)
 
         self.profile_canvas = _CanvasHolder(
-            result_provider=lambda: self.result)
+            result_provider=lambda: self.result, guard=self._guard_ok)
         lay.addWidget(self.profile_canvas, 1)
 
         # cursor readout: plain label, updated on hover (no canvas redraw)
-        self.cursor_label = QLabel(
+        # wraps instead of setting the window width; keeps its wrapped height.
+        # Reset to this guidance whenever the shown result is cleared or
+        # replaced (Windows LT-06).
+        self._cursor_help_text = (
             "Hover for position/base/signal readout — wheel zooms, "
             "toolbar pans; click marks a position.")
+        self.cursor_label = WrappedLabel(self._cursor_help_text)
         self.cursor_label.setObjectName("hintLabel")
         lay.addWidget(self.cursor_label)
         self.addTab(profile_tab, "Profile")
@@ -239,12 +301,12 @@ class ResultsView(QTabWidget):
         self.heat_combo = QComboBox()
         self.heat_combo.currentTextChanged.connect(lambda *_: self._redraw_heatmap())
         hrow.addWidget(self.heat_combo, 1)
-        heat_export = QPushButton("Export heatmap…")
-        heat_export.clicked.connect(self._export_heatmap)
-        hrow.addWidget(heat_export)
+        self.heat_export_btn = QPushButton("Export heatmap…")
+        self.heat_export_btn.clicked.connect(self._export_heatmap)
+        hrow.addWidget(self.heat_export_btn)
         hlay.addLayout(hrow)
         self.heat_canvas = _CanvasHolder(
-            result_provider=lambda: self.result)
+            result_provider=lambda: self.result, guard=self._guard_ok)
         hlay.addWidget(self.heat_canvas, 1)
         self.addTab(heat_tab, "Heatmap")
         self._heat_highlight: int | None = None
@@ -253,6 +315,7 @@ class ResultsView(QTabWidget):
         from .loci import LociTab
 
         self.loci_tab = LociTab(self)
+        self.loci_tab.export_guard = self._guard_ok
         self.addTab(self.loci_tab, "Loci")
 
         # QC tab
@@ -263,11 +326,51 @@ class ResultsView(QTabWidget):
         self.qc_widget.setShowGrid(False)
         self.qc_widget.setAlternatingRowColors(True)
         self.addTab(self.qc_widget, "QC")
+        self._set_result_actions(False)
 
     # -- population --------------------------------------------------------
 
+    def clear_result(self, message: str = NO_RESULT_MESSAGE) -> None:
+        """Forget the shown analysis (project switch, changed reference or
+        TE, failed run): no figure, table, QC, locus selection or applied
+        subset of it may survive, and nothing of it can be exported."""
+        self.result = None
+        self._current_fig = None
+        self._heat_highlight = None
+        # no hover readout of the old result may survive (Windows LT-06)
+        self.navigator.detach()
+        self.cursor_label.setText(self._cursor_help_text)
+        self.heat_combo.blockSignals(True)
+        self.heat_combo.clear()
+        self.heat_combo.blockSignals(False)
+        self.profile_canvas.set_figure(None, message)
+        self.heat_canvas.set_figure(None, message)
+        self.loci_tab.set_result(None)
+        self.loci_tab.reset_project_state()
+        self.qc_widget.setRowCount(0)
+        self._set_result_actions(False)
+
+    def _set_result_actions(self, enabled: bool) -> None:
+        """Result-dependent actions exist only while a result is shown
+        (X01): with no result nothing can be styled, copied or exported."""
+        for widget in (self.style_btn, self.export_fig_btn,
+                       self.export_data_btn, self.heat_export_btn):
+            widget.setEnabled(enabled)
+        if not enabled:
+            for widget in (self.seq_check, self.copy_seq_btn, self.fasta_btn,
+                           self.search_edit, self.hits_combo):
+                widget.setEnabled(False)
+                widget.setToolTip("Run an analysis first")
+            self.hits_combo.clear()
+            self._search_hits = []
+
+    def _guard_ok(self) -> bool:
+        return self.export_guard is None or bool(self.export_guard())
+
     def show_result(self, result: AnalysisResult) -> None:
         self.result = result
+        # a readout (base/feature) belongs to the previous result
+        self.cursor_label.setText(self._cursor_help_text)
         # sync controls from config without triggering redraw storms
         for combo, val in (
             (self.yaxis_combo, result.config.plot.y_axis),
@@ -282,6 +385,7 @@ class ResultsView(QTabWidget):
             [t.name for t in result.continuous_tracks() if t.matrix is not None]
         )
         self.heat_combo.blockSignals(False)
+        self._set_result_actions(True)
         self._update_sequence_gating(result)
         self._heat_highlight = None
         self.loci_tab.set_result(result)
@@ -423,6 +527,8 @@ class ResultsView(QTabWidget):
 
         if self.result is None or not self._seq_caps().export_fasta:
             return
+        if not self._guard_ok():
+            return
         seq = self.result.sequence.sequence
         b1, b2 = self._visible_bases()
         full = (b1, b2) == (1, seq.length)
@@ -495,8 +601,10 @@ class ResultsView(QTabWidget):
         from .style_dialog import PlotStyleDialog
 
         def apply_and_redraw():
+            # display only: no analysis re-runs, result ownership unchanged
             self.redraw()
             self._redraw_heatmap()
+            self.loci_tab.redraw_subset()
 
         conts = self.result.continuous_tracks()
         caps = {
@@ -515,6 +623,8 @@ class ResultsView(QTabWidget):
     def _export_figure(self) -> None:
         if self._current_fig is None or self.result is None:
             return
+        if not self._guard_ok():
+            return
         path, chosen = QFileDialog.getSaveFileName(
             self, "Export figure", "tescope_profile.png",
             "PNG (*.png);;SVG (*.svg);;PDF (*.pdf)",
@@ -524,14 +634,17 @@ class ResultsView(QTabWidget):
         stem, fmt = _resolve_export(path, chosen)
         try:
             save_figure(self._current_fig, stem, [fmt], self.result)
-        except (OSError, ValueError) as e:
-            QMessageBox.critical(self, "Export failed", str(e))
+        except Exception as e:  # noqa: BLE001 - never fail silently
+            QMessageBox.critical(
+                self, "Export failed", f"{fmt.upper()} export failed: {e}")
             return
         QMessageBox.information(
             self, "Export", f"Figure written to {stem}.{fmt}")
 
     def _export_heatmap(self) -> None:
         if self.heat_canvas.canvas is None or self.result is None:
+            return
+        if not self._guard_ok():
             return
         path, chosen = QFileDialog.getSaveFileName(
             self, "Export heatmap", "tescope_heatmap.png",
@@ -543,8 +656,9 @@ class ResultsView(QTabWidget):
         try:
             save_figure(self.heat_canvas.canvas.figure, stem, [fmt],
                         self.result)
-        except (OSError, ValueError) as e:
-            QMessageBox.critical(self, "Export failed", str(e))
+        except Exception as e:  # noqa: BLE001 - never fail silently
+            QMessageBox.critical(
+                self, "Export failed", f"{fmt.upper()} export failed: {e}")
             return
         QMessageBox.information(
             self, "Export", f"Heatmap written to {stem}.{fmt}")
@@ -552,10 +666,16 @@ class ResultsView(QTabWidget):
     def _export_data(self) -> None:
         if self.result is None:
             return
+        if not self._guard_ok():
+            return
         directory = QFileDialog.getExistingDirectory(self, "Export result tables to…")
         if not directory:
             return
-        files = export_tables(self.result, directory)
+        try:
+            files = export_tables(self.result, directory)
+        except Exception as e:  # noqa: BLE001 - never fail silently
+            QMessageBox.critical(self, "Export failed", str(e))
+            return
         QMessageBox.information(
             self, "Export", f"Wrote {len(files)} files to {directory}"
         )

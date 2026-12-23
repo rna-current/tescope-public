@@ -8,6 +8,12 @@ citation, offline help; present in wheels AND in frozen bundles via
 the PyInstaller ``datas`` entry) → files shipped next to the frozen
 executable (THIRD-PARTY-NOTICES.txt) → source-checkout extras
 (docs/).
+
+Each button opens the document INSIDE the app (read-only, exact file
+text, Copy all). Handing the file to the desktop is a secondary action:
+on Linux the frozen 0.2.2rc2 build could not launch the desktop helper
+(D03), and on Windows a ``.cff`` file has no default application, so the
+citation was unreadable without an association (ENV-01, 2026-12-15).
 """
 
 from __future__ import annotations
@@ -16,13 +22,16 @@ import sys
 from importlib import resources as importlib_resources
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
 )
@@ -94,6 +103,78 @@ def _local_resources() -> dict[str, Path]:
     return out
 
 
+def read_document(path: Path) -> str:
+    """The file's text exactly as shipped (UTF-8; undecodable bytes, which
+    the bundled documents do not contain, are shown as U+FFFD)."""
+    return Path(path).read_bytes().decode("utf-8", errors="replace")
+
+
+class DocumentViewer(QDialog):
+    """Read-only viewer for one bundled document: exact text, Copy all,
+    and an optional hand-off to the system's default application."""
+
+    def __init__(self, title: str, path: Path, parent=None):
+        super().__init__(parent)
+        self.path = Path(path)
+        self.setWindowTitle(f"{title} — TEscope")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 12, 12, 10)
+        where = QLabel(f"File: {self.path.name}")
+        where.setObjectName("hintLabel")
+        where.setToolTip(str(self.path))
+        lay.addWidget(where)
+        self.text = QPlainTextEdit()
+        self.text.setReadOnly(True)
+        self.text.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+        self.text.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+        try:
+            content = read_document(self.path)
+        except OSError as e:
+            content = f"Cannot read {self.path}: {e}"
+        # Copy all hands over THIS string, not the widget's re-serialised
+        # text (QPlainTextEdit.toPlainText normalises line ends)
+        self._content = content
+        self.text.setPlainText(content)
+        lay.addWidget(self.text, 1)
+        row = QHBoxLayout()
+        self.copy_btn = QPushButton("Copy all")
+        self.copy_btn.setAutoDefault(False)
+        self.copy_btn.clicked.connect(self.copy_all)
+        row.addWidget(self.copy_btn)
+        self.external_btn = QPushButton("Open in default app")
+        self.external_btn.setAutoDefault(False)
+        self.external_btn.setToolTip(
+            "Hand the file to the application your system associates with "
+            "it (optional; the text above is the complete document)")
+        self.external_btn.clicked.connect(self.open_external)
+        row.addWidget(self.external_btn)
+        row.addStretch(1)
+        close = QPushButton("Close")
+        close.clicked.connect(self.accept)
+        row.addWidget(close)
+        lay.addLayout(row)
+        self.resize(760, 560)
+
+    def showEvent(self, event):  # noqa: N802 - Qt override
+        super().showEvent(event)
+        from ..screen_fit import fit_on_first_show
+
+        fit_on_first_show(self)
+
+    def copy_all(self) -> None:
+        QGuiApplication.clipboard().setText(self._content)
+        self.copy_btn.setText("Copied")
+
+    def open_external(self) -> None:
+        from ..external import open_external
+
+        if not open_external(str(self.path)):
+            QMessageBox.information(
+                self, "No default application",
+                "The system did not open this file. Its complete text is "
+                "shown in this window; use Copy all to copy it.")
+
+
 class AboutDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -130,21 +211,30 @@ class AboutDialog(QDialog):
 
         resources = _local_resources()
         if resources:
-            row = QHBoxLayout()
-            row.setSpacing(8)
-            for label, path in resources.items():
+            # two per row: four buttons in one 430-px row clipped the
+            # longest label ("Third-party notices") on Windows
+            grid = QGridLayout()
+            grid.setHorizontalSpacing(8)
+            grid.setVerticalSpacing(6)
+            for i, (label, path) in enumerate(resources.items()):
                 btn = QPushButton(label)
                 btn.setAutoDefault(False)
+                btn.setMinimumWidth(
+                    btn.fontMetrics().horizontalAdvance(label) + 36)
                 btn.clicked.connect(
-                    lambda _=False, p=path:
-                    QDesktopServices.openUrl(QUrl.fromLocalFile(str(p))))
-                row.addWidget(btn)
-            row.addStretch(1)
-            layout.addLayout(row)
+                    lambda _=False, t=label, p=path: self.show_document(t, p))
+                grid.addWidget(btn, i // 2, i % 2)
+            layout.addLayout(grid)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
         buttons.rejected.connect(self.reject)
         buttons.accepted.connect(self.accept)
         layout.addWidget(buttons)
-        self.setFixedWidth(430)
+        self.setMinimumWidth(430)
         self.adjustSize()
+        self.setFixedSize(self.sizeHint().expandedTo(self.minimumSize()))
+
+    def show_document(self, title: str, path: Path) -> DocumentViewer:
+        viewer = DocumentViewer(title, path, self)
+        viewer.open()  # window-modal over About; About stays usable after
+        return viewer

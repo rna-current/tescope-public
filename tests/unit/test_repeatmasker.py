@@ -68,7 +68,7 @@ class TestOutParser:
 
     def test_rejects_garbage(self, tmp_path):
         p = tmp_path / "bad.out"
-        p.write_text("this is not repeatmasker output\n")
+        p.write_text("this is not repeatmasker output\n", encoding="utf-8")
         with pytest.raises(RepeatMaskerParseError):
             parse_repeatmasker_out(p)
 
@@ -108,7 +108,7 @@ class TestUcscRmsk:
                 )
             )
         p = tmp_path / "rmsk.txt"
-        p.write_text("\n".join(lines) + "\n")
+        p.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return p
 
     def test_matches_out_semantics(self, tmp_path, golden_dir):
@@ -136,13 +136,13 @@ class TestRealWorldArtifacts:
     def test_artifact_lines_skipped_and_counted(self, golden_dir, tmp_path):
         # real hg38 .out contains rare hits with consensus begin == end + 1;
         # they must be skipped (counted), not abort the whole parse
-        src = open(golden_dir["out"]).read()
+        src = open(golden_dir["out"], encoding="utf-8").read()
         bad = (
             " 1891  11.8  2.8  4.5  chr1      4639264 4639274 (244317148) C "
             " AluSz6         SINE/Alu             (176)  136    137   5612\n"
         )
         p = tmp_path / "with_artifact.out"
-        p.write_text(src + bad)
+        p.write_text(src + bad, encoding="utf-8")
         df = parse_repeatmasker_out(p)
         assert df.attrs["n_malformed_lines"] == 1
         assert len(df) == len(gd.COPIES) + 1
@@ -150,18 +150,18 @@ class TestRealWorldArtifacts:
     def test_mostly_garbage_still_fails(self, tmp_path):
         lines = "\n".join(f"garbage line {i} x y z" for i in range(50))
         p = tmp_path / "garbage.out"
-        p.write_text(lines + "\n")
+        p.write_text(lines + "\n", encoding="utf-8")
         with pytest.raises(RepeatMaskerParseError):
             parse_repeatmasker_out(p)
 
     def test_consensus_length_uses_mode_not_max(self, golden_dir, tmp_path):
         # one artifact hit implying an inflated model must not win over the mode
-        src = open(golden_dir["out"]).read()
+        src = open(golden_dir["out"], encoding="utf-8").read()
         inflated = (
             " 2001  1.0  0.0  0.0  chrT     95001    95200 (4800) + "
             " TST1       LINE/TST            201    400  (1600) 77\n"
         )  # implies model length 2000 vs the 7 consistent hits' 1000
         p = tmp_path / "inflated.out"
-        p.write_text(src + inflated)
+        p.write_text(src + inflated, encoding="utf-8")
         df = parse_repeatmasker_out(p)
         assert consensus_lengths(df)["TST1"] == gd.CONS_LEN

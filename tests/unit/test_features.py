@@ -208,7 +208,7 @@ class TestResolve:
 class TestUserFeatures:
     def test_tsv_parse(self, tmp_path):
         p = tmp_path / "f.tsv"
-        p.write_text("name\tstart\tend\tlabel\nregion1\t10\t100\tdemo\nregion2\t50\t70\n")
+        p.write_text("name\tstart\tend\tlabel\nregion1\t10\t100\tdemo\nregion2\t50\t70\n", encoding="utf-8")
         feats = parse_user_features_file(p)
         assert [f.name for f in feats] == ["region1", "region2"]
         assert feats[0].origin == SOURCE_USER
@@ -216,7 +216,7 @@ class TestUserFeatures:
 
     def test_yaml_parse(self, tmp_path):
         p = tmp_path / "f.yaml"
-        p.write_text("- name: a\n  start: 0\n  end: 10\n- {name: b, start: 5, end: 8, note: n}\n")
+        p.write_text("- name: a\n  start: 0\n  end: 10\n- {name: b, start: 5, end: 8, note: n}\n", encoding="utf-8")
         feats = parse_user_features_file(p)
         assert len(feats) == 2 and feats[1].note == "n"
 
@@ -228,7 +228,7 @@ class TestUserFeatures:
     ])
     def test_malformed_tsv(self, tmp_path, content, msg):
         p = tmp_path / "bad.tsv"
-        p.write_text(content)
+        p.write_text(content, encoding="utf-8")
         with pytest.raises(UserFeatureError, match=msg):
             parse_user_features_file(p)
 

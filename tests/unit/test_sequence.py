@@ -131,7 +131,7 @@ class TestCoordinates:
 class TestUserLibrary:
     def _write(self, tmp_path, text, name="lib.fa"):
         p = tmp_path / name
-        p.write_text(text)
+        p.write_text(text, encoding="utf-8")
         return p
 
     def test_multi_record_and_repeatmasker_headers(self, tmp_path):
@@ -162,7 +162,7 @@ class TestUserLibrary:
 
     def test_gzip_supported(self, tmp_path):
         p = tmp_path / "lib.fa.gz"
-        with gzip.open(p, "wt") as fh:
+        with gzip.open(p, "wt", encoding="utf-8") as fh:
             fh.write(">A\nACGT\n")
         assert read_fasta_records(p) == {"A": "ACGT"}
 
@@ -318,7 +318,7 @@ class TestSequenceCache:
     def test_corrupt_cache_treated_as_missing(self, tmp_path):
         p = cache_path("TST1", 40, cache_dir=tmp_path)
         p.parent.mkdir(parents=True)
-        p.write_text("{not json")
+        p.write_text("{not json", encoding="utf-8")
         assert load_cached("TST1", 40, cache_dir=tmp_path) is None
 
 
@@ -382,7 +382,7 @@ class TestResolve:
 
     def test_fasta_source(self, tmp_path):
         p = tmp_path / "one.fa"
-        p.write_text(f">rec\n{SEQ40}\n")
+        p.write_text(f">rec\n{SEQ40}\n", encoding="utf-8")
         res = resolve_sequence(
             SequenceConfig(enabled=True, source="fasta", path=str(p)),
             "TST1", 40)

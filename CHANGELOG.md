@@ -2,6 +2,30 @@
 
 TEscope follows [semantic versioning](https://semver.org).
 
+## [0.2.2]
+
+- New: consensus-feature strip, a lane of user-defined or database features
+  above profiles and subset comparisons on the consensus axis. User-defined
+  features are hatched and labelled as not database-verified; the feature
+  file and its SHA-256 are recorded in the figure provenance.
+- New: figure typography (font family, bold/italic, text colour; the font
+  actually drawn is reported) and `tescope self-test` /
+  `TEscope --self-test` for export writers and certificate sources.
+- Fixed (found by validation of the 0.2.1 Windows build): project reopen
+  resolves every input path against the project file; no state leaks
+  between projects; numeric sorting in the locus table; SVG/PDF export in
+  packaged builds; About dialog layout; reference download verifies the
+  server certificate with the OS trust store or a bundled CA set.
+- Fixed: windows and dialogs fit the available screen (fractional scaling,
+  edge panels), readable plots in scrollable views, visible toolbar icons
+  in the Light theme, explicit arrows on combo/spin boxes, faster theme
+  switching with the Loci tab open, explicit UTF-8 file handling.
+- Python 3.10–3.13 (`requires-python ">=3.10,<3.14"`).
+- Known limitations: builds are unsigned (macOS not notarized); BAM input is
+  unavailable on Windows; on Windows a theme switch with the Loci tab open
+  can take several seconds, and the Locus Inspector frame can end 1 px
+  below the work area after reopening.
+
 ## [0.2.1] — 2026-11-24
 
 - Fixed: a project opened in the GUI (File > Open project) now keeps the
@@ -19,6 +43,7 @@ First public release. Adds the Loci tab and Locus Inspector, explicit
 locus-subset analysis, user TE feature files (template TSV, BED, GFF3),
 upstream per-locus estimate import, schema-2 project files, and
 provenance sidecars on toolbar saves. See `RELEASE_NOTES.md`.
+
 
 ## [0.1.0] — development (not released)
 

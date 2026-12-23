@@ -171,6 +171,33 @@ output:
   figure_formats: [png]
 """
 
+# negative GUI test (D01, 2026-12-15): a project asking for a custom
+# assembly that is never installed. Config only — no data are generated;
+# it reuses the core inputs. Not run by verify.py.
+CONFIG_NEG_MISSING = """# NEGATIVE GUI TEST — not an analysis. Asks for a custom assembly that is
+# deliberately never installed. Expected: a warning naming
+# 'tescope_missing_custom_assembly', that name selected as "not installed",
+# no repeat selected, Run analysis refused, and Save project writing this
+# assembly name back (never 'demo').
+tescope_version: {ver}
+assembly: tescope_missing_custom_assembly
+repeat:
+  name: L1demo
+tracks:
+- file: inputs/signal.bw
+  name: signal bigWig
+- file: inputs/h3k9me3.bedGraph
+  name: broad bedGraph
+- file: inputs/peaks.narrowPeak
+  name: demo peaks
+aggregation:
+  bin_size: 100
+output:
+  dir: out/negative_missing_assembly
+  table_formats: [tsv]
+  figure_formats: [png]
+"""
+
 VERIFY = '''#!/usr/bin/env python
 """Offline acceptance verification: reruns the three analyses and
 byte-compares every canonical TSV against expected/. Requires only an
@@ -231,7 +258,7 @@ Everything here is deterministic synthetic test data ("L1demo"); it
 verifies that TEscope works, not any biological claim. The pack is
 relocatable and runs fully offline.
 
-## CLI (installed wheel: `pip install tescope` or `uv tool install …`)
+## CLI (wheel from the release: `pip install tescope-<version>-py3-none-any.whl`)
 
     cd <this directory>
     python verify.py
@@ -241,20 +268,41 @@ configurations (core profiles, BAM NH mapping classes, user
 sequence/features), and byte-compares every canonical TSV against
 `expected/` (exit 0 = pass).
 
-## GUI (installed desktop app)
+## GUI (packaged desktop app — no Python needed)
 
-1. Reference genome ▸ Import custom… → `inputs/demo.fa.out` +
-   `inputs/demo.chrom.sizes` (assembly name: demo).
-2. Select repeat `L1demo`; add `inputs/signal.bw`,
-   `inputs/h3k9me3.bedGraph`, `inputs/peaks.narrowPeak`; Run analysis.
+Unpack this archive first (Windows: right-click ▸ Extract All…).
+
+1. **Reference genome ▸ Import custom…** → select `inputs/demo.fa.out`,
+   then type the assembly name `demo`. (The synthetic reference is
+   installed once; it then appears in the assembly list as "installed".)
+2. **File ▸ Open project…** → `config_core.yaml`, then **Run analysis**.
+   The project selects repeat `L1demo` and the three signal files in
+   `inputs/` (paths in a project file are relative to that file).
+   By hand instead: select `L1demo` in the tree and **Add…**
+   `inputs/signal.bw`, `inputs/h3k9me3.bedGraph`,
+   `inputs/peaks.narrowPeak`.
 3. Expect: 60 copies; a 3'-biased continuous profile; peak occurrence
    concentrated in the 5' region of near-full-length copies.
-4. Mapping classes: load `config_mapping.yaml` (File ▸ Open config) —
-   unique (NH=1) coverage sits on the 5' kb of one full-length copy,
-   multi (NH>1) on its body.
-5. Sequence/features: open `config_sequence.yaml` — the user consensus
-   (6,000 bp) displays with three synthetic feature intervals.
-6. Export figure/data; File ▸ Save config; About ▸ Help for offline help.
+4. **Loci** tab: select two rows ▸ **Compare with eligible** draws the
+   subset against all 60 copies (nothing changes until you press it).
+5. Sequence/features: **File ▸ Open project…** → `config_sequence.yaml`
+   ▸ **Run analysis** — the user consensus (6,000 bp, "verified") is
+   attached with three synthetic feature intervals from
+   `inputs/user_features.tsv`.
+6. Mapping classes (Linux/macOS only — BAM input is not available on
+   Windows): open `config_mapping.yaml` — unique (NH=1) coverage sits
+   on the 5' kb of one full-length copy, multi (NH>1) on its body.
+7. **Export figure…** (PNG/SVG/PDF) and **Export data…**;
+   **File ▸ Save project…** stores everything in one file;
+   **Help ▸ About** shows the version; License, How to cite, Help and
+   Third-party notices open as text inside the app (**Copy all**).
+8. Negative test (all platforms): with `demo` installed and selected,
+   open `negative_missing_assembly.yaml`. Expect a warning naming
+   `tescope_missing_custom_assembly`, that name selected as
+   "not installed", no repeat selected, **Run analysis** refused with an
+   Import custom… hint, and **Save project** writing
+   `assembly: tescope_missing_custom_assembly` (never `demo`). It is not
+   an analysis and has no expected outputs.
 
 Expected numerical outputs (canonical TSVs) and their SHA-256 sums are
 in `expected/`; figures are style-dependent and not checksummed.
@@ -292,6 +340,8 @@ def main() -> None:
                        ("config_mapping.yaml", CONFIG_MAPPING),
                        ("config_sequence.yaml", CONFIG_SEQ)):
         (out / name).write_text(tmpl.format(ver=__version__))
+    (out / "negative_missing_assembly.yaml").write_text(
+        CONFIG_NEG_MISSING.format(ver=__version__))
     (out / "verify.py").write_text(VERIFY)
     (out / "QUICKSTART.md").write_text(QUICKSTART)
 

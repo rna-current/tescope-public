@@ -69,6 +69,26 @@ def save_figure(
             "n_annotated": result.n_annotated,
             "n_selected": result.n_selected,
         }
+        style = getattr(result.config, "style", None)
+        if style is not None:
+            # requested vs effective face on the exporting computer; SVG
+            # stores family NAMES (svg.fonttype "none"), so another
+            # computer renders it with its own installed fonts
+            meta["typography"] = {
+                **style.typography(fig),
+                "svg_text": "font names only (not embedded); rendering "
+                            "depends on the viewer's installed fonts",
+                "pdf_text": "primary face embedded as TrueType (fonttype 42); "
+                            "glyph-fallback faces are embedded too, only for "
+                            "the characters listed under glyph_fallback.used",
+                "png_text": "rasterized from outlines of the primary face "
+                            "(glyph-fallback faces for the listed characters)",
+            }
+        feats = getattr(result, "features", None)
+        if feats is not None:
+            # every displayed feature with its origin lane, the database
+            # record provenance and the imported files' SHA-256 checksums
+            meta["feature_provenance"] = feats.to_dict()
         seq = getattr(result, "sequence", None)
         if seq is not None:
             meta["sequence_provenance"] = {

@@ -168,7 +168,7 @@ class TestConfigRoundtrip:
         cfg = make_config(golden_dir)
         p = tmp_path / "a.yaml"
         save_config(cfg, p)
-        assert f"tescope_version: {__version__}" in p.read_text()
+        assert f"tescope_version: {__version__}" in p.read_text(encoding="utf-8")
 
 
 class TestRegressionSnapshot:
@@ -283,7 +283,7 @@ class TestAnnotationLayer:
         files = export_tables(res, tmp_path)
         names = {f.name for f in files}
         assert "features.tsv" in names and "features_used.json" in names
-        snap = json.loads((tmp_path / "features_used.json").read_text())
+        snap = json.loads((tmp_path / "features_used.json").read_text(encoding="utf-8"))
         assert snap["user_features"][0]["name"] == "SYNTH_REGION_1"
 
     def test_figure_gains_lane_only_when_enabled(self, golden_dir, golden_store):

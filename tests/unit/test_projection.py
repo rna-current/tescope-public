@@ -86,7 +86,7 @@ class TestContinuousProjection:
     def test_signal_gap_covered_but_not_observed(self, copies, tmp_path):
         # a track with data only over consensus [0,500) of copy F
         p = tmp_path / "half.bedGraph"
-        p.write_text(f"{gd.CHROM}\t10000\t10500\t2.0\n")
+        p.write_text(f"{gd.CHROM}\t10000\t10500\t2.0\n", encoding="utf-8")
         track = open_bedgraph(str(p))
         m = project_continuous(track, _copy_row(copies, 10_000), gd.CONS_LEN, BIN)
         assert m.covered[0].all()

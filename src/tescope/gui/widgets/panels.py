@@ -34,6 +34,50 @@ from ...core.tracks.capabilities import probe_capabilities
 from ...core.tracks.loader import UnknownTrackFormatError, detect_format
 from ..theme import kind_icon
 
+_ZWSP = "\u200b"
+_BREAK_AFTER = frozenset("_./\\-:,;=#+")
+_MAX_RUN = 16
+
+
+def soft_wrap(text: str) -> str:
+    """Display copy of ``text`` with zero-width break opportunities after
+    path/identifier separators and inside long unbroken runs, so a word-
+    wrapped label never needs to be wider than ~16 characters (X02:
+    file and repeat names are user text of any length)."""
+    out: list[str] = []
+    run = 0
+    for ch in text:
+        out.append(ch)
+        if ch.isspace():
+            run = 0
+        elif ch in _BREAK_AFTER:
+            out.append(_ZWSP)
+            run = 0
+        else:
+            run += 1
+            if run >= _MAX_RUN:
+                out.append(_ZWSP)
+                run = 0
+    return "".join(out)
+
+
+class WrappingLabel(QLabel):
+    """Word-wrapped sidebar label for user-supplied text (paths, file and
+    repeat names). The display may break anywhere it has to; ``text()``
+    still returns exactly what was set."""
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(parent)
+        self.setWordWrap(True)
+        self.setText(text)
+
+    def setText(self, text: str) -> None:  # noqa: N802 - Qt API
+        self._plain = text
+        super().setText(soft_wrap(text))
+
+    def text(self) -> str:
+        return self._plain
+
 # GUI mapping choices -> (mapping_class, mapping_method); gated per track
 # by ACTUAL file capabilities (NH probed from the file, never assumed)
 _MAPPING_CHOICES = (
@@ -80,15 +124,24 @@ class GenomePanel(QGroupBox):
         btns.addWidget(imp)
         lay.addLayout(btns)
         self._installed: set[str] = set()
+        self._known: set[str] = set()
+        # an assembly a project asked for that this computer does not
+        # have (custom name never imported here). It is listed and
+        # selected so the requested identity is visible and the previous
+        # assembly can never stand in for it silently (D01, 2026-12-15).
+        self._requested: str = ""
 
     def set_assemblies(self, known: list[str], installed: list[str]) -> None:
         self._installed = set(installed)
-        current = self.combo.currentText()
+        self._known = set(known)
+        current = self.combo.currentData() or ""
         self.combo.blockSignals(True)
         self.combo.clear()
-        for name in list(dict.fromkeys(list(known) + list(installed))):
-            label = name if name in self._installed else f"{name} (not downloaded)"
-            self.combo.addItem(label, userData=name)
+        names = list(dict.fromkeys(list(known) + list(installed)))
+        if self._requested and self._requested not in names:
+            names.append(self._requested)
+        for name in names:
+            self.combo.addItem(self._label(name), userData=name)
         self.combo.blockSignals(False)
         if current:
             idx = self.combo.findData(current)
@@ -96,19 +149,49 @@ class GenomePanel(QGroupBox):
                 self.combo.setCurrentIndex(idx)
         self._on_changed()
 
+    def _label(self, name: str) -> str:
+        if name in self._installed:
+            return name
+        if name in self._known:
+            return f"{name} (not downloaded)"
+        return f"{name} (not installed — import required)"
+
+    def is_known(self, assembly: str) -> bool:
+        """A built-in assembly that Download annotation can fetch."""
+        return assembly in self._known
+
     def current(self) -> str:
         return self.combo.currentData() or ""
 
     def set_current(self, assembly: str) -> None:
+        """Select ``assembly``; an unknown, uninstalled name is added as an
+        explicit 'not installed' entry instead of being ignored (ignoring it
+        left the previous assembly selected and analysable)."""
+        if not assembly:
+            return
         idx = self.combo.findData(assembly)
-        if idx >= 0:
-            self.combo.setCurrentIndex(idx)
+        if idx < 0:
+            if self._requested and self._requested != assembly:
+                old = self.combo.findData(self._requested)
+                if old >= 0 and self._requested not in self._installed \
+                        and self._requested not in self._known:
+                    self.combo.blockSignals(True)
+                    self.combo.removeItem(old)
+                    self.combo.blockSignals(False)
+            self._requested = assembly
+            self.combo.blockSignals(True)
+            self.combo.addItem(self._label(assembly), userData=assembly)
+            self.combo.blockSignals(False)
+            idx = self.combo.findData(assembly)
+        self.combo.setCurrentIndex(idx)
 
     def _on_changed(self, *_):
         name = self.current()
         ok = name in self._installed
         self.status.setText("✓ installed" if ok else "not installed")
-        self.fetch_btn.setEnabled(not ok and bool(name))
+        # Download only works for built-in assemblies; a custom name has to
+        # be imported from the user's RepeatMasker file
+        self.fetch_btn.setEnabled(not ok and name in self._known)
         if name:
             self.assembly_changed.emit(name)
 
@@ -131,12 +214,15 @@ class TePanel(QGroupBox):
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Repeat", "Copies"])
         self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        # the count column always fits its widest value (X02)
+        self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.tree.header().setStretchLastSection(False)
         self.tree.setIndentation(16)
         self.tree.setUniformRowHeights(True)
         self.tree.setMinimumHeight(150)
         self.tree.itemSelectionChanged.connect(self._on_select)
         lay.addWidget(self.tree, 1)
-        self.selected_label = QLabel("No repeat selected")
+        self.selected_label = WrappingLabel("No repeat selected")
         self.selected_label.setObjectName("hintLabel")
         lay.addWidget(self.selected_label)
         self._hierarchy: pd.DataFrame | None = None
@@ -144,6 +230,8 @@ class TePanel(QGroupBox):
     def set_hierarchy(self, hierarchy: pd.DataFrame | None) -> None:
         self._hierarchy = hierarchy
         self._refilter()
+        # a new hierarchy (assembly change) carries no selection
+        self.selected_label.setText("No repeat selected")
 
     def current_repeat(self) -> str:
         items = self.tree.selectedItems()
@@ -151,12 +239,33 @@ class TePanel(QGroupBox):
             return items[0].data(0, Qt.UserRole) or ""
         return ""
 
-    def select_repeat(self, name: str) -> None:
+    def clear_search(self) -> None:
+        """Drop the search filter so the whole hierarchy is selectable."""
+        if self.search.text():
+            self.search.blockSignals(True)
+            self.search.clear()
+            self.search.blockSignals(False)
+            self._refilter()
+
+    def select_repeat(self, name: str) -> bool:
+        """Select the repeat leaf ``name``; returns whether it exists.
+
+        A search filter left over from earlier browsing must not hide the
+        requested repeat (project load after searching another family),
+        so the filter is cleared first. When the name is absent the
+        selection and its label are cleared rather than left stale.
+        """
+        self.clear_search()
         matches = self.tree.findItems(name, Qt.MatchExactly | Qt.MatchRecursive, 0)
         for it in matches:
             if it.childCount() == 0:
                 self.tree.setCurrentItem(it)
-                return
+                self.tree.scrollToItem(it)
+                return True
+        self.tree.clearSelection()
+        self.tree.setCurrentItem(None)
+        self.selected_label.setText("No repeat selected")
+        return False
 
     def _refilter(self, *_):
         self.tree.clear()
@@ -587,14 +696,14 @@ class SequencePanel(QGroupBox):
         row.addWidget(self.browse_btn)
         lay.addLayout(row)
 
-        self.path_label = QLabel("")
+        self.path_label = WrappingLabel("")
         self.path_label.setObjectName("hintLabel")
         self.path_label.setWordWrap(True)
         self.path_label.setVisible(False)
         lay.addWidget(self.path_label)
 
         srow = QHBoxLayout()
-        self.status_label = QLabel("No repeat selected")
+        self.status_label = WrappingLabel("No repeat selected")
         self.status_label.setObjectName("hintLabel")
         self.status_label.setWordWrap(True)
         srow.addWidget(self.status_label, 1)
@@ -688,7 +797,7 @@ class AnnotationPanel(QGroupBox):
         lay.addWidget(self.enable_check)
 
         row = QHBoxLayout()
-        self.status_label = QLabel("No repeat selected")
+        self.status_label = WrappingLabel("No repeat selected")
         self.status_label.setObjectName("hintLabel")
         self.status_label.setWordWrap(True)
         row.addWidget(self.status_label, 1)
@@ -729,7 +838,7 @@ class AnnotationPanel(QGroupBox):
         # imported feature FILES (consensus or genome target; validated,
         # previewed, and read in place at Run — docs/feature-import.md)
         frow = QHBoxLayout()
-        self.files_label = QLabel("Feature files: none")
+        self.files_label = WrappingLabel("Feature files: none")
         self.files_label.setObjectName("hintLabel")
         self.files_label.setWordWrap(True)
         frow.addWidget(self.files_label, 1)
@@ -746,6 +855,10 @@ class AnnotationPanel(QGroupBox):
         frow.addWidget(clear_files_btn)
         lay.addLayout(frow)
         self._feature_files: list[dict] = []
+        self._changed_feature_files: dict = {}
+        # annotations.user_features_file of an opened project: read in
+        # place at Run (never copied into the editable table)
+        self._project_features_file = ""
 
     # -- feature files -------------------------------------------------------
 
@@ -770,7 +883,8 @@ class AnnotationPanel(QGroupBox):
             f"Reference: {parsed.reference or '(from config/assembly)'}\n"
             f"Coordinates: {parsed.source_convention}\n"
             f"Format: {parsed.format}\n"
-            f"Features: {len(parsed.features):,}"
+            f"Features: {len(parsed.features):,}\n"
+            f"SHA-256: {parsed.sha256}"
             + ("\nWarnings:\n- " + "\n- ".join(parsed.warnings)
                if parsed.warnings else ""))
         ok = QMessageBox.question(
@@ -781,29 +895,96 @@ class AnnotationPanel(QGroupBox):
         entry: dict = {"path": path}
         if parsed.target:
             entry["target"] = parsed.target
+        if parsed.sha256:
+            entry["sha256"] = parsed.sha256  # provenance kept in the project
         self._feature_files.append(entry)
         self._refresh_files_label()
         self.settings_changed.emit()
 
     def _clear_feature_files(self) -> None:
         self._feature_files = []
+        self._changed_feature_files = {}
+        self._project_features_file = ""
         self._refresh_files_label()
         self.settings_changed.emit()
 
     def _refresh_files_label(self) -> None:
-        if not self._feature_files:
-            self.files_label.setText("Feature files: none")
-        else:
-            names = [Path(e["path"]).name for e in self._feature_files]
-            self.files_label.setText(
-                "Feature files: " + ", ".join(names))
+        changed = self._changed_feature_files
+        names = [Path(e["path"]).name
+                 + (" (changed since attached)" if e["path"] in changed
+                    else "")
+                 for e in self._feature_files]
+        if self._project_features_file:
+            names.insert(
+                0, Path(self._project_features_file).name + " (project)")
+        self.files_label.setText(
+            "Feature files: " + (", ".join(names) if names else "none"))
+        tips = [self._project_features_file]
+        for e in self._feature_files:
+            tips.append(e["path"])
+            if e["path"] in changed:
+                expected, current = changed[e["path"]]
+                tips.append(f"  recorded SHA-256: {expected}\n"
+                            f"  current SHA-256:  {current}\n"
+                            "  re-attach the file to accept its new content")
+        self.files_label.setToolTip("\n".join(tips).strip())
+
+    def project_features_file(self) -> str:
+        return self._project_features_file
+
+    def set_project_features_file(self, path: str) -> None:
+        """``annotations.user_features_file`` of the opened project."""
+        self._project_features_file = path or ""
+        self._refresh_files_label()
 
     def feature_file_entries(self) -> list[dict]:
+        """Entries for the project/run config. A path-only entry whose
+        file has become readable since the project was opened gets its
+        checksum here, so a saved project carries it (Windows LT-04)."""
+        if any(not e.get("sha256") for e in self._feature_files):
+            self._check_feature_file_checksums(fill_only=True)
         return [dict(e) for e in self._feature_files]
 
     def set_feature_file_entries(self, entries: list[dict]) -> None:
+        """Feature files of an opened project (Windows LT-04).
+
+        A path-only entry (older or hand-written project) gets the SHA-256
+        of the file's current bytes when the file can be read, so the next
+        project save carries the same provenance as a file attached
+        through the GUI. A recorded checksum is the EXPECTED value and is
+        never replaced: when the file no longer matches it, the entry is
+        listed as changed here and the run reports the mismatch."""
         self._feature_files = [dict(e) for e in (entries or [])]
-        self._refresh_files_label()
+        self._changed_feature_files = {}
+        self._check_feature_file_checksums(fill_only=False)
+
+    def _check_feature_file_checksums(self, *, fill_only: bool) -> None:
+        from ...core.features.files import file_sha256
+
+        filled = False
+        for entry in self._feature_files:
+            expected = str(entry.get("sha256") or "").lower()
+            if fill_only and expected:
+                continue
+            path = entry.get("path")
+            if not path or not Path(path).is_file():
+                continue  # the run reports the missing file
+            try:
+                current = file_sha256(path)
+            except OSError:
+                continue  # unreadable: kept path-only; the run reports it
+            if not expected:
+                entry["sha256"] = current
+                filled = True
+            elif expected != current:
+                self._changed_feature_files[path] = (expected, current)
+        if filled or not fill_only:
+            self._refresh_files_label()
+
+    def changed_feature_files(self) -> dict:
+        """{path: (recorded sha256, current sha256)} of opened-project
+        feature files whose bytes differ from the recorded checksum."""
+        return dict(self._changed_feature_files)
 
     # -- database-side state ------------------------------------------------
 

@@ -14,6 +14,7 @@ from matplotlib.figure import Figure
 
 from ..core.aggregation.aggregate import normalize_values
 from ..core.analysis import AnalysisResult, TrackResult
+from .feature_strip import draw_strip, feature_colors, fit_strip_caption, plan_strip
 from .plotstyle import PlotStyleConfig
 from .style import STYLE
 from .transforms import copy_quantiles, smooth
@@ -102,13 +103,6 @@ def build_figure(result: AnalysisResult, mode: str = "stacked") -> Figure:
         raise ValueError("mode must be 'stacked', 'overlay' or 'fragments'")
     cfg = result.config
     style = _style_of(result)
-    feats = None
-    if (
-        getattr(result, "features", None) is not None
-        and result.features.n_total > 0
-        and cfg.annotations.show_in_plots
-    ):
-        feats = result.features
     series = list(_continuous_series(result, style))
     interval_tracks = [t for t in result.interval_tracks() if t.config.visible]
     point_tracks = [t for t in result.point_tracks() if t.config.visible]
@@ -134,20 +128,17 @@ def build_figure(result: AnalysisResult, mode: str = "stacked") -> Figure:
     rc = {**STYLE, **style.rc_overrides()}
     with mpl.rc_context(rc):
         fig_w = style.fig_width_in()
-        if feats is None:
-            lane_rows, feat_ratio = None, 0.0
-        else:
-            lane_rows = _feature_lane_rows(feats)
-            n_rows = sum(len(rows) for rows, _, _ in lane_rows) or 1
-            feat_ratio = 0.22 + 0.22 * n_rows
-            height += 1.25 * feat_ratio
+        strip = plan_strip(result, style, fig_w)
         seq_ratio = 0.22 if show_seq else 0.0
         height += 1.25 * seq_ratio
-        ratios = (([feat_ratio] if feats is not None else [])
+        fig_h = style.fig_height_in(height)
+        unit = 1.25 * fig_w / 7.2  # inches of one 1.0-ratio panel
+        if strip is not None:
+            fig_h = strip.add_height(style, fig_h)
+        ratios = (([strip.ratio(unit)] if strip is not None else [])
                   + [1.0] * n_panels
                   + ([seq_ratio] if show_seq else []))
-        fig = Figure(figsize=(fig_w, style.fig_height_in(height)),
-                     constrained_layout=True)
+        fig = Figure(figsize=(fig_w, fig_h), constrained_layout=True)
         fig.set_dpi(STYLE["figure.dpi"])
         axes = fig.subplots(
             len(ratios), 1, sharex=True,
@@ -155,8 +146,8 @@ def build_figure(result: AnalysisResult, mode: str = "stacked") -> Figure:
         )
         axes = list(np.atleast_1d(axes))
         seq_ax = axes.pop() if show_seq else None
-        if feats is not None:
-            _draw_feature_panel(axes[0], lane_rows, result, style)
+        if strip is not None:
+            draw_strip(axes[0], strip, style)
             axes = axes[1:]
         _draw_panels(result, cfg, style, mode, series, interval_tracks,
                      point_tracks, axes)
@@ -172,6 +163,7 @@ def build_figure(result: AnalysisResult, mode: str = "stacked") -> Figure:
             # wide windows keep the color band only) — export path; the
             # GUI navigator re-runs this on every zoom/pan
             refresh_letters(seq_ax)
+        fit_strip_caption(fig, style)
     return fig
 
 
@@ -311,10 +303,9 @@ def _draw_panels(result, cfg, style, mode, series, interval_tracks,
     # feature-region background shading (display only; coordinates come
     # verbatim from the FeatureSet — never invented)
     if style.annotation_shading and getattr(result, "features", None) is not None:
-        lane_colors = {"database": style.database_lane_color or "#C7DAE3",
-                       "user-defined": style.user_lane_color or "#EBDDC3"}
+        colors = feature_colors(result.features, style)
         for f in result.features.all_features():
-            c = lane_colors.get(f.origin, "#C7DAE3")
+            c = colors[id(f)][0]
             for ax_ in signal_axes:
                 ax_.axvspan(f.start, f.end, color=c,
                             alpha=style.annotation_shading_alpha, zorder=0)
@@ -345,84 +336,6 @@ def _draw_panels(result, cfg, style, mode, series, interval_tracks,
     if style.show_legend and style.legend_position == "outside right":
         # signal to export: use tight bbox so the outside legend is kept
         fig._tescope_tight_bbox = True
-
-
-def _feature_lane_rows(fs):
-    """Greedy row layout per origin lane; returns [(rows, lane_label), ...].
-
-    rows is a list of rows; each row is a list of ConsensusFeature that do
-    not overlap within the row (small gap enforced for label readability).
-    Database and user-defined features always occupy separate lanes so an
-    origin is never conveyed by color alone.
-    """
-    gap = max(1, fs.cons_length // 100)
-    lanes = []
-    for feat_list, label, kind in (
-        (fs.database_features,
-         (fs.provenance.source if fs.provenance else "database"), "database"),
-        (fs.user_features, "user-defined", "user"),
-    ):
-        if not feat_list:
-            continue
-        rows: list[list] = []
-        for f in sorted(feat_list, key=lambda z: (z.start, z.end)):
-            for row in rows:
-                if f.start >= row[-1].end + gap:
-                    row.append(f)
-                    break
-            else:
-                rows.append([f])
-        lanes.append((rows, label, kind))
-    return lanes
-
-
-def _draw_feature_panel(ax, lane_rows, result: AnalysisResult,
-                        style: PlotStyleConfig | None = None) -> None:
-    """Consensus-feature lane: verbatim source/user labels, no data drawn.
-
-    Styling never weakens origin distinctions: the user-defined lane keeps
-    its hatch and both lanes keep their lane labels whatever colors are
-    chosen; feature coordinates come straight from the FeatureSet.
-    """
-    style = style or PlotStyleConfig()
-    # styles keyed by lane KIND (not position): the user lane always keeps
-    # its hatch so origin stays visible even if only one lane is present
-    # or lane colors are customized
-    lane_defs = {
-        "database": {"facecolor": style.database_lane_color or "#C7DAE3",
-                     "edgecolor": "#4A7A8C", "hatch": None},
-        "user": {"facecolor": style.user_lane_color or "#EBDDC3",
-                 "edgecolor": "#9A7B4F", "hatch": "//"},
-    }
-    y = 0.0
-    yticks, ylabels = [], []
-    row_h, row_gap, lane_gap = 1.0, 0.25, 0.7
-    for rows, label, kind in lane_rows:
-        st = lane_defs[kind]
-        lane_top = y
-        for row in rows:
-            for f in row:
-                ax.broken_barh(
-                    [(f.start, f.end - f.start)], (y - row_h, row_h),
-                    facecolor=st["facecolor"], edgecolor=st["edgecolor"],
-                    hatch=st["hatch"], alpha=style.annotation_alpha,
-                    linewidth=style.annotation_border_width,
-                )
-                ax.annotate(
-                    f.name, ((f.start + f.end) / 2, y - row_h / 2),
-                    ha="center", va="center", fontsize=style.font("annotation"),
-                    clip_on=True, annotation_clip=True,
-                )
-            y -= row_h + row_gap
-        yticks.append((lane_top + (y + row_gap)) / 2)
-        ylabels.append(label)
-        y -= lane_gap
-    ax.set_ylim(y + lane_gap, 0.35)
-    ax.set_yticks(yticks, ylabels, fontsize=max(style.font("annotation"), 7))
-    ax.tick_params(axis="y", length=0)
-    for side in ("left",):
-        ax.spines[side].set_visible(False)
-    ax.set_ylabel("")
 
 
 def _draw_interval_panel(ax, t: TrackResult, result: AnalysisResult, x: np.ndarray) -> None:
@@ -501,16 +414,22 @@ def build_fragment_comparison(result: AnalysisResult) -> Figure:
     n_sub = len(FRAGMENT_SUBSETS)
     with mpl.rc_context(rc):
         fig_w = style.fig_width_in()
-        height = 1.0 + 1.6 * n_sub
-        fig = Figure(figsize=(fig_w, style.fig_height_in(height)),
-                     constrained_layout=True)
+        strip = plan_strip(result, style, fig_w)
+        fig_h = style.fig_height_in(1.0 + 1.6 * n_sub)
+        ratios = ([strip.ratio(1.6 / 1.35 * fig_w / 7.2)]
+                  if strip is not None else [])
+        if strip is not None:
+            fig_h = strip.add_height(style, fig_h)
+        fig = Figure(figsize=(fig_w, fig_h), constrained_layout=True)
         fig.set_dpi(STYLE["figure.dpi"])
-        ratios = []
         for _ in range(n_sub):
             ratios += [1.0, 0.35]
-        axes = fig.subplots(2 * n_sub, 1, sharex=True,
+        axes = fig.subplots(len(ratios), 1, sharex=True,
                             gridspec_kw={"height_ratios": ratios})
         axes = list(np.atleast_1d(axes))
+        if strip is not None:
+            draw_strip(axes[0], strip, style)
+            axes = axes[1:]
         members_of = {
             g: [t for t in result.continuous_tracks() if t.config.group == g]
             for g in result.group_profiles
@@ -547,7 +466,17 @@ def build_fragment_comparison(result: AnalysisResult) -> Figure:
             or f"{result.repeat_name} ({cfg.assembly}) — copies by "
                "completeness class",
             fontsize=style.font("title"))
+        fit_strip_caption(fig, style)
     return fig
+
+
+def _wrap_label(text: str, width: int = 18) -> str:
+    """Break a long track name over lines so a rotated y-label stays
+    inside its own panel (display only)."""
+    import textwrap
+
+    return "\n".join(textwrap.wrap(str(text), width=width,
+                                   break_long_words=True)) or str(text)
 
 
 def build_subset_comparison(result: AnalysisResult, subset,
@@ -573,15 +502,22 @@ def build_subset_comparison(result: AnalysisResult, subset,
     rc = {**STYLE, **style.rc_overrides()}
     with mpl.rc_context(rc):
         fig_w = style.fig_width_in()
-        fig = Figure(figsize=(fig_w, style.fig_height_in(1.0 + 1.9 * len(tracks))),
-                     constrained_layout=True)
+        strip = plan_strip(result, style, fig_w)
+        fig_h = style.fig_height_in(1.0 + 1.9 * len(tracks))
+        ratios: list[float] = ([strip.ratio(1.9 / 1.35 * fig_w / 7.2)]
+                               if strip is not None else [])
+        if strip is not None:
+            fig_h = strip.add_height(style, fig_h)
+        fig = Figure(figsize=(fig_w, fig_h), constrained_layout=True)
         fig.set_dpi(STYLE["figure.dpi"])
-        ratios: list[float] = []
         for _ in tracks:
             ratios += [1.0, 0.35]
         axes = list(np.atleast_1d(fig.subplots(
-            2 * len(tracks), 1, sharex=True,
+            len(ratios), 1, sharex=True,
             gridspec_kw={"height_ratios": ratios})))
+        if strip is not None:
+            draw_strip(axes[0], strip, style)
+            axes = axes[1:]
         elig_label = f"eligible (N={subset.n_eligible:,})"
         sub_label = f"subset (n={subset.n_subset:,})"
         for i, t in enumerate(tracks):
@@ -611,7 +547,7 @@ def build_subset_comparison(result: AnalysisResult, subset,
                     sp - sub_prof["sem"].to_numpy(float),
                     sp + sub_prof["sem"].to_numpy(float),
                     color=color, alpha=0.25, linewidth=0)
-            ax.set_ylabel(t.name, fontsize=style.font("label"))
+            ax.set_ylabel(_wrap_label(t.name), fontsize=style.font("label"))
             if i == 0 and style.show_legend:
                 ax.legend(fontsize=style.font("legend"))
             ax_sup.plot(x, sub_prof["n_elements"].to_numpy(),
@@ -633,6 +569,7 @@ def build_subset_comparison(result: AnalysisResult, subset,
             or (f"{result.repeat_name} — explicit locus subset "
                 + ("vs eligible population" if compare else "(subset only)")),
             fontsize=style.font("title"))
+        fit_strip_caption(fig, style)
     return fig
 
 

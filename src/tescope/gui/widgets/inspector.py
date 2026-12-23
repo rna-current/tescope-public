@@ -95,6 +95,12 @@ class LocusInspector(QDialog):
 
     # -- navigation ---------------------------------------------------------
 
+    def showEvent(self, event):  # noqa: N802 - Qt override
+        super().showEvent(event)
+        from ..screen_fit import fit_on_first_show
+
+        fit_on_first_show(self)
+
     def show_locus(self, result, ordered_ids: list[str], current: str) -> None:
         self.result = result
         self._ids = ordered_ids

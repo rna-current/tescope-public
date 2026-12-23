@@ -19,12 +19,15 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QDoubleSpinBox,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -34,7 +37,10 @@ from PySide6.QtWidgets import (
 
 from ...plotting.plotstyle import (
     BANDS,
+    FEATURE_COLOR_MODES,
     FIGURE_WIDTH_PRESETS_CM,
+    FONT_STYLES,
+    FONT_WEIGHTS,
     HEATMAP_CMAPS,
     HEATMAP_SORTS,
     LEGEND_POSITIONS,
@@ -46,7 +52,11 @@ from ...plotting.plotstyle import (
     PlotStyleError,
     SeriesStyle,
 )
+from ...plotting.style import available_font_families
 from ...plotting.transforms import SMOOTHING_METHODS
+from .panels import WrappingLabel
+
+AUTO_FONT_LABEL = "Auto (Arial → Liberation Sans → DejaVu Sans)"
 
 
 def _optional_float(edit: QLineEdit, name: str):
@@ -67,12 +77,38 @@ class _ColorButton(QPushButton):
     """Swatch button + picker
     empty value means 'palette default'."""
 
-    def __init__(self, value: str = "", parent=None):
+    def __init__(self, value: str = "", parent=None, title: str = "Series color",
+                 initial: str = "#0072B2"):
         super().__init__(parent)
-        self.setFixedWidth(44)
+        self._fit_width()
+        self._title = title
+        self._initial = initial
         self._value = ""
         self.set_value(value)
         self.clicked.connect(self._pick)
+
+    def _fit_width(self) -> None:
+        # wide enough for "auto" in the platform font/DPI *and* the active
+        # style sheet's padding/border (a fixed 44 px showed only "ut" on
+        # Linux; rc3 had the same limit)
+        from PySide6.QtCore import QSize
+        from PySide6.QtWidgets import QStyle, QStyleOptionButton
+
+        fm = self.fontMetrics()
+        opt = QStyleOptionButton()
+        self.initStyleOption(opt)
+        opt.text = "auto"
+        contents = QSize(fm.horizontalAdvance("auto"), fm.height())
+        need = self.style().sizeFromContents(
+            QStyle.ContentsType.CT_PushButton, opt, contents, self).width()
+        self.setFixedWidth(max(44, need, contents.width() + 30))
+
+    def changeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        from PySide6.QtCore import QEvent
+
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._fit_width()
+        super().changeEvent(event)
 
     def set_value(self, value: str) -> None:
         self._value = value or ""
@@ -87,10 +123,70 @@ class _ColorButton(QPushButton):
         return self._value
 
     def _pick(self) -> None:
-        initial = QColor(to_hex(self._value)) if self._value else QColor("#0072B2")
-        c = QColorDialog.getColor(initial, self, "Series color")
+        initial = QColor(to_hex(self._value)) if self._value else QColor(self._initial)
+        c = QColorDialog.getColor(initial, self, self._title)
         if c.isValid():
             self.set_value(c.name())
+            self.picked(c.name())
+
+    def picked(self, value: str) -> None:  # hook for paired HEX fields
+        pass
+
+
+def _face_text(face: dict) -> str:
+    text = face.get("family") or "unknown"
+    if face.get("style") not in ("", "normal", None):
+        text += f" {face['style']}"
+    if str(face.get("weight")) not in ("", "normal", "400", "None"):
+        text += f" (weight {face['weight']})"
+    n = face.get("collection_faces") or 1
+    if n > 1 and face.get("file"):  # one file, several faces (e.g. batang.ttc)
+        text += (f" [{face['file']}, face {int(face.get('face_index', 0)) + 1}"
+                 f" of {n}]")
+    return text
+
+
+def typography_note(info: dict) -> str:
+    """Plain-language description of what figures will be drawn with:
+    the PRIMARY face (all text), whether it matches the requested
+    weight/slant, and the per-glyph fallback (only characters the primary
+    face lacks). Never names a glyph-fallback face as the figure font."""
+    face = _face_text(info["primary_font"])
+    fb = info["family_fallback"]
+    lines = []
+    if fb["used"]:
+        lines.append(f"'{info['requested_family']}' is {fb['reason']} — "
+                     f"figures use {face}; the requested family stays saved "
+                     "in the project.")
+    else:
+        lines.append(f"Figure font on this computer: {face}.")
+        miss = info["style_match"]["not_available_in_family"]
+        if miss:
+            lines.append(f"This family has no {' / '.join(miss)} face, so its "
+                         "closest face is used (styles are not synthesized).")
+    cands = info["glyph_fallback"]["candidates"]
+    if cands:
+        lines.append("Characters this font lacks (e.g. arrows, Korean) come "
+                     f"from the next fonts in the chain, first {_face_text(cands[0])}.")
+    return " ".join(lines)
+
+
+class _PageScroll(QScrollArea):
+    """Vertically scrolling tab page whose size hint is its content's, so
+    the dialog opens at full size where the screen allows it."""
+
+    def __init__(self, page: QWidget):
+        super().__init__()
+        self.setWidget(page)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+
+    def sizeHint(self):  # noqa: N802 - Qt API
+        hint = self.widget().sizeHint()
+        bar = self.style().pixelMetric(self.style().PixelMetric.PM_ScrollBarExtent)
+        return hint.grownBy(self.contentsMargins()).expandedTo(
+            hint) + type(hint)(bar, 0)
 
 
 class PlotStyleDialog(QDialog):
@@ -109,11 +205,15 @@ class PlotStyleDialog(QDialog):
 
         lay = QVBoxLayout(self)
         tabs = QTabWidget()
-        tabs.addTab(self._general_tab(), "General")
-        tabs.addTab(self._signal_tab(), "Signal")
-        tabs.addTab(self._text_axes_tab(), "Text && axes")
-        tabs.addTab(self._series_tab(), "Series")
-        tabs.addTab(self._ann_heat_tab(), "Annotation && heatmap")
+        # every page scrolls vertically: wrapped notes (missing-font notice,
+        # long family names) stay reachable at any window size or display
+        # scaling instead of being clipped (RC4-02 / RC4-LINUX-UI-01)
+        tabs.addTab(_PageScroll(self._general_tab()), "General")
+        tabs.addTab(_PageScroll(self._signal_tab()), "Signal")
+        tabs.addTab(_PageScroll(self._text_axes_tab()), "Text && axes")
+        tabs.addTab(_PageScroll(self._series_tab()), "Series")
+        tabs.addTab(_PageScroll(self._ann_heat_tab()), "Annotation && heatmap")
+        self.tabs = tabs
         lay.addWidget(tabs)
 
         btns = QDialogButtonBox(
@@ -125,6 +225,44 @@ class PlotStyleDialog(QDialog):
         btns.rejected.connect(self.reject)
         lay.addWidget(btns)
         self._load()
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API
+        """Open inside the available screen, title bar and Close/Apply
+        included; pages scroll instead (long notices, high scaling).
+
+        rc5 bounded the size by ``frameGeometry() - size()``, which on X11
+        is still 0 when the dialog is first shown (the window manager adds
+        the title bar afterwards): at 150 % the dialog took the whole
+        available height and its title bar went above the screen and the
+        buttons below it (RC5-LINUX-UI-02). Now a frame allowance is used
+        until the real frame is known, the dialog is re-placed once mapped,
+        and again whenever its screen or that screen's available area
+        changes."""
+        super().showEvent(event)
+        from ..screen_fit import (
+            ScreenTracker,
+            available_rect,
+            center_on_available,
+            fitted_size,
+            place_inside,
+        )
+
+        if not getattr(self, "_sized_once", False):
+            # open at the content's size (Qt caps new top-level windows at
+            # 2/3 of the screen), at most 92 % of the available height
+            self._sized_once = True
+            avail = available_rect(self)
+            want = self.sizeHint().expandedTo(self.minimumSizeHint())
+            want.setHeight(min(want.height(), int(avail.height() * 0.92)))
+            want.setWidth(max(want.width(), self.width()))
+            size = fitted_size(self, want)
+            self.resize(size)
+            center_on_available(self, size)
+            self._tracker = ScreenTracker(self)
+        place_inside(self)
+        # once the window manager has added the real frame (cancelled
+        # with the dialog: the tracker is its child)
+        self._tracker.place_later(150)
 
     # -- tabs --------------------------------------------------------------
 
@@ -244,6 +382,48 @@ class PlotStyleDialog(QDialog):
     def _text_axes_tab(self) -> QWidget:
         w = QWidget()
         form = QFormLayout(w)
+        # -- figure-level typography (applies to all figure text) ---------
+        self.font_combo = QComboBox()
+        # long family names must not widen the dialog (X02 spirit)
+        self.font_combo.setSizeAdjustPolicy(
+            QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.font_combo.setMinimumContentsLength(22)
+        self.font_combo.currentIndexChanged.connect(self._update_effective_font)
+        form.addRow("Font family:", self.font_combo)
+        self.weight_combo = QComboBox()
+        self.weight_combo.addItems(list(FONT_WEIGHTS))
+        self.weight_combo.currentIndexChanged.connect(self._update_effective_font)
+        self.slant_combo = QComboBox()
+        self.slant_combo.addItems(list(FONT_STYLES))
+        self.slant_combo.currentIndexChanged.connect(self._update_effective_font)
+        wrow = QHBoxLayout()
+        wrow.addWidget(self.weight_combo)
+        wrow.addWidget(self.slant_combo)
+        form.addRow("Weight / slant:", wrow)
+        # wraps within the dialog (anywhere inside long unbroken names); a
+        # long family name never widens it. The policy must keep
+        # height-for-width: rc4 replaced QLabel's word-wrap policy with a
+        # plain (Ignored, Preferred) one, so the form reserved the height
+        # of the text laid out at its natural, wider width and the notice
+        # was cut off (RC4-02).
+        self.effective_font_label = WrappingLabel("")
+        self.effective_font_label.setObjectName("hintLabel")
+        pol = QSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        pol.setHeightForWidth(True)
+        self.effective_font_label.setSizePolicy(pol)
+        form.addRow("", self.effective_font_label)
+        self.text_color_btn = _ColorButton(title="Text color", initial="#000000")
+        self.text_color_hex = QLineEdit()
+        self.text_color_hex.setPlaceholderText("default #000000")
+        self.text_color_hex.setMaximumWidth(120)
+        self.text_color_btn.picked = self.text_color_hex.setText
+        self.text_color_hex.editingFinished.connect(self._text_color_typed)
+        crow = QHBoxLayout()
+        crow.addWidget(self.text_color_btn)
+        crow.addWidget(self.text_color_hex)
+        crow.addStretch(1)
+        form.addRow("Text color:", crow)
+
         self.font_spins = {}
         for key, label in (("title", "Title size"), ("label", "Axis-label size"),
                            ("tick", "Tick-label size"), ("legend", "Legend size"),
@@ -345,6 +525,21 @@ class PlotStyleDialog(QDialog):
         form.addRow("Database lane color:", self.db_lane_btn)
         self.user_lane_btn = _ColorButton()
         form.addRow("User lane color:", self.user_lane_btn)
+        self.feature_colors_combo = QComboBox()
+        self.feature_colors_combo.addItems(list(FEATURE_COLOR_MODES))
+        self.feature_colors_combo.setToolTip(
+            "feature: one quiet tint per feature (in consensus order within "
+            "each lane). lane: one color per origin lane (the lane colors "
+            "above). Display only.")
+        form.addRow("Feature colors:", self.feature_colors_combo)
+        self.feature_caption_check = QCheckBox(
+            "Show feature provenance line above the strip")
+        self.feature_caption_check.setToolTip(
+            "Names the lane origin (database record or user-defined, not "
+            "database-verified), the imported file and its source column. "
+            "Full provenance (path, SHA-256) is always written to the "
+            "figure sidecar.")
+        form.addRow(self.feature_caption_check)
         note = QLabel("Origin stays visible whatever the colors: the "
                       "user-defined lane keeps its hatch and both lanes keep "
                       "their labels.")
@@ -381,6 +576,48 @@ class PlotStyleDialog(QDialog):
 
     # -- load / collect ----------------------------------------------------
 
+    def _fill_font_combo(self, requested: str) -> None:
+        """Auto, then the families the figure renderer can use here. A
+        saved family missing on this computer stays selected (and saved)
+        and is marked; the effective fallback is shown below."""
+        combo = self.font_combo
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem(AUTO_FONT_LABEL, userData="")
+        families = available_font_families()
+        if requested and requested not in families:
+            combo.addItem(f"{requested} (not installed here)", userData=requested)
+        for name in families:
+            combo.addItem(name, userData=name)
+        combo.setCurrentIndex(max(0, combo.findData(requested)))
+        combo.blockSignals(False)
+        self._update_effective_font()
+
+    def _preview_style(self) -> PlotStyleConfig:
+        return PlotStyleConfig(
+            font_family=self.font_combo.currentData() or "",
+            font_weight=self.weight_combo.currentText() or "normal",
+            font_style=self.slant_combo.currentText() or "normal")
+
+    def _update_effective_font(self, *_) -> None:
+        if not hasattr(self, "effective_font_label"):
+            return
+        combo = self.font_combo
+        combo.setToolTip(combo.currentText())  # full name even when elided
+        try:
+            info = self._preview_style().typography()
+        except Exception as e:  # noqa: BLE001 - informational only
+            self.effective_font_label.setText(f"Figure font: unknown ({e})")
+            return
+        self.effective_font_label.setText(typography_note(info))
+
+    def _text_color_typed(self) -> None:
+        t = self.text_color_hex.text().strip()
+        if not t:
+            self.text_color_btn.set_value("")
+        elif is_color_like(t):
+            self.text_color_btn.set_value(to_hex(t))
+
     def _width_preset_changed(self) -> None:
         v = self.width_combo.currentData()
         if v is not None and v >= 0:
@@ -397,6 +634,11 @@ class PlotStyleDialog(QDialog):
         self.ylabel_edit.setText(st.y_label)
         for key, sp in self.font_spins.items():
             sp.setValue(getattr(st, f"{key}_size"))
+        self.weight_combo.setCurrentText(st.font_weight)
+        self.slant_combo.setCurrentText(st.font_style)
+        self._fill_font_combo(st.font_family)
+        self.text_color_btn.set_value(st.text_color)
+        self.text_color_hex.setText(st.text_color)
         self.legend_check.setChecked(st.show_legend)
         self.legend_combo.setCurrentText(st.legend_position)
         self.grid_check.setChecked(st.show_grid)
@@ -428,6 +670,8 @@ class PlotStyleDialog(QDialog):
         self.ann_border.setValue(st.annotation_border_width)
         self.db_lane_btn.set_value(st.database_lane_color)
         self.user_lane_btn.set_value(st.user_lane_color)
+        self.feature_colors_combo.setCurrentText(st.feature_colors)
+        self.feature_caption_check.setChecked(st.feature_caption)
         self.cmap_combo.setCurrentText(st.heatmap_cmap)
         self.hvmin_edit.setText(_fmt_optional(st.heatmap_vmin))
         self.hvmax_edit.setText(_fmt_optional(st.heatmap_vmax))
@@ -444,6 +688,13 @@ class PlotStyleDialog(QDialog):
         st.y_label = self.ylabel_edit.text()
         for key, sp in self.font_spins.items():
             setattr(st, f"{key}_size", sp.value())
+        st.font_family = self.font_combo.currentData() or ""
+        st.font_weight = self.weight_combo.currentText()
+        st.font_style = self.slant_combo.currentText()
+        color = self.text_color_hex.text().strip() or self.text_color_btn.value()
+        if color and not is_color_like(color):
+            raise PlotStyleError(f"text color: invalid color {color!r}")
+        st.text_color = to_hex(color) if color else ""
         st.show_legend = self.legend_check.isChecked()
         st.legend_position = self.legend_combo.currentText()
         st.show_grid = self.grid_check.isChecked()
@@ -484,6 +735,8 @@ class PlotStyleDialog(QDialog):
         st.annotation_border_width = self.ann_border.value()
         st.database_lane_color = self.db_lane_btn.value()
         st.user_lane_color = self.user_lane_btn.value()
+        st.feature_colors = self.feature_colors_combo.currentText()
+        st.feature_caption = self.feature_caption_check.isChecked()
         st.heatmap_cmap = self.cmap_combo.currentText()
         st.heatmap_vmin = _optional_float(self.hvmin_edit, "heatmap min")
         st.heatmap_vmax = _optional_float(self.hvmax_edit, "heatmap max")

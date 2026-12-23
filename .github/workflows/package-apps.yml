@@ -57,7 +57,16 @@ jobs:
         run: |
           irm https://astral.sh/uv/install.ps1 | iex
           Add-Content $env:GITHUB_PATH "$env:USERPROFILE\.local\bin"
-      - run: uv sync --extra gui 2>&1 | tail -3 | tee -a joblog.txt
+      - name: Sync build environment (BAM support on Linux/macOS)
+        # Without --extra bam the 0.2.2rc2 Linux bundle shipped no pysam and
+        # its BAM path failed (D02). Windows: no pysam wheels, BAM unsupported.
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            uv sync --extra gui 2>&1 | tail -3 | tee -a joblog.txt
+          else
+            uv sync --extra gui --extra bam 2>&1 | tail -3 | tee -a joblog.txt
+            uv run python -c "import pysam; print('build env pysam', pysam.__version__)" | tee -a joblog.txt
+          fi
       - run: uv pip install pyinstaller 2>&1 | tail -2 | tee -a joblog.txt
       - name: Build bundle
         working-directory: packaging
@@ -112,6 +121,31 @@ jobs:
           else
             echo "frozen app exited early" | tee -a joblog.txt; exit 1
           fi
+      - name: Self-test the frozen app (export backends, BAM, TLS trust, verified HTTPS)
+        # Runs the PACKAGED executable with --self-test: writes PNG/SVG/PDF
+        # through matplotlib, reads a tiny BAM with the all/unique/multi
+        # classes (Linux/macOS), and makes one certificate-verified request
+        # to the reference server. 0.2.1 bundles lacked the SVG/PDF
+        # backends and a CA bundle; 0.2.2rc2 Linux lacked pysam — and
+        # nothing in CI noticed.
+        run: |
+          if [ -d packaging/dist/TEscope.app ]; then
+            BIN=packaging/dist/TEscope.app/Contents/MacOS/TEscope
+          elif [ -f packaging/dist/TEscope/TEscope.exe ]; then
+            BIN=packaging/dist/TEscope/TEscope.exe
+          else
+            BIN=packaging/dist/TEscope/TEscope
+          fi
+          export QT_QPA_PLATFORM=offscreen
+          mkdir -p selftest-out
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            powershell -NoProfile -Command "\$p = Start-Process -FilePath '$BIN' -ArgumentList '--self-test','selftest-out','--network' -Wait -PassThru; exit \$p.ExitCode" || RC=$?
+          else
+            "$BIN" --self-test selftest-out --network || RC=$?
+          fi
+          cat selftest-out/selftest.json | tee -a joblog.txt
+          [ "${RC:-0}" -eq 0 ] || { echo "frozen self-test FAILED (rc=${RC})" | tee -a joblog.txt; exit 1; }
+          echo "frozen self-test OK" | tee -a joblog.txt
       - name: Build Windows installer (Inno Setup)
         if: runner.os == 'Windows'
         shell: pwsh

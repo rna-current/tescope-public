@@ -118,6 +118,9 @@ class FeatureSet:
     user_features: list[ConsensusFeature] = field(default_factory=list)
     provenance: FeatureProvenance | None = None
     status: str = ""  # human-readable annotation state for QC/GUI
+    # imported feature FILES behind the user lane (path, sha256, format,
+    # reference, comment lines ...): provenance only, never interpreted
+    files: list[dict] = field(default_factory=list)
 
     @property
     def n_total(self) -> int:
@@ -137,7 +140,7 @@ class FeatureSet:
                 raise ValueError(f"feature '{f.name}' in user lane is not user-origin")
 
     def to_dict(self) -> dict:
-        return {
+        d = {
             "repeat_name": self.repeat_name,
             "cons_length": self.cons_length,
             "database_features": [f.to_dict() for f in self.database_features],
@@ -145,6 +148,9 @@ class FeatureSet:
             "provenance": self.provenance.to_dict() if self.provenance else None,
             "status": self.status,
         }
+        if self.files:  # key absent without files: older snapshots unchanged
+            d["files"] = [dict(x) for x in self.files]
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> FeatureSet:
@@ -155,6 +161,7 @@ class FeatureSet:
             user_features=[ConsensusFeature.from_dict(x) for x in d.get("user_features", [])],
             provenance=FeatureProvenance.from_dict(d["provenance"]) if d.get("provenance") else None,
             status=d.get("status", ""),
+            files=[dict(x) for x in d.get("files", []) or []],
         )
 
 

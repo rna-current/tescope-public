@@ -10,16 +10,18 @@ features/sequences. Cached references keep working offline.
 ## Quick start (GUI)
 1. Reference genome: pick an assembly (hg38/hg19/mm39/mm10) and press
    "Download annotation" once (network required), or "Import custom…"
-   to use your own RepeatMasker .out / UCSC rmsk table.
+   to use your own RepeatMasker .out / UCSC rmsk table. If the download
+   fails, fetch <assembly>.fa.out.gz from hgdownload.soe.ucsc.edu with
+   a browser and install it with "Import custom…" (identical result).
 2. Transposable element: search and select a repeat (e.g. L1HS).
 3. Optional TE copy filters: length / consensus coverage /
    completeness classes.
-4. Add signal tracks (File ▸ Add track… or the track panel), assign
+4. Add signal tracks (Add… in the Signal tracks panel, or drag & drop), assign
    groups/replicates if desired.
 5. Run analysis. Explore Profile / Heatmap / QC tabs; View =
    overlay / stacked / fragments; Style… for presets and bands.
-6. Export figure… (PNG/SVG/PDF/TIFF), Export data… (TSV), and save
-   the configuration (File ▸ Save config) for a reproducible rerun
+6. Export figure… (PNG/SVG/PDF), Export data… (TSV), and save
+   the project (File ▸ Save project…) for a reproducible rerun
    (CLI: `tescope run config.yaml`).
 
 ## Key concepts

@@ -58,7 +58,7 @@ def test_rendered_svg_declares_arial_first(golden_dir, golden_store,
     fig = build_figure(res, mode="overlay")
     out = tmp_path / "fig"
     save_figure(fig, out, formats=["svg", "pdf", "png"])
-    svg = (tmp_path / "fig.svg").read_text()
+    svg = (tmp_path / "fig.svg").read_text(encoding="utf-8")
     assert "Arial" in svg and "font-family" in svg
     first_decl = svg.split("font-family:")[1][:80]
     assert first_decl.strip().strip("'\"").startswith("Arial")

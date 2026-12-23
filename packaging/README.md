@@ -17,7 +17,19 @@ from the frozen environment — covers the PySide6/Qt LGPL-3.0 notice
 obligation). The PyInstaller bootloader is GPL-2.0-with-bootloader-exception,
 which permits MIT distribution of the frozen app.
 
+`collect_licenses.py` reproduces each package's licence files exactly: it
+decodes them as UTF-8 (never with the build machine's locale encoding),
+**fails** on a licence file that is not valid UTF-8 instead of replacing
+bytes, rejects U+FFFD/mojibake in its output, and writes UTF-8 without newline
+translation (TEscope's own text is LF on every OS; each licence file keeps
+the line ends it ships with — some Windows wheels ship CRLF). (rc4's Windows bundle had the CC0 text's curly quotes
+damaged by cp1252 decoding — RC4-04.) The licence/security review of the
+bundled components (LIC-01) is a separate, still open task.
+
 ## How to build locally
+
+Bundles are built with Python 3.12 (`.python-version`; CI sets
+`UV_PYTHON=3.12`). Supported range: 3.10–3.13.
 
 ```bash
 uv sync --extra gui

@@ -10,7 +10,7 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QSize, Qt
 from PySide6.QtWidgets import (
     QFileDialog,
     QInputDialog,
@@ -19,7 +19,9 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSplitter,
+    QStyle,
     QVBoxLayout,
     QWidget,
 )
@@ -33,6 +35,7 @@ from ..core.annotation.schema import add_derived_columns, drop_inconsistent_hits
 from ..core.filtering.filters import apply_filters
 from ..core.reference.store import ReferenceError, ReferenceStore
 from .theme import DEFAULT_THEME, THEMES, app_icon, apply_theme, repolish
+from .widgets.elided import ElidedLabel as _ElidedLabel
 from .widgets.panels import TeSelectionPanel, TrackPanel
 from .widgets.results import ResultsView
 from .worker import (
@@ -44,18 +47,95 @@ from .worker import (
 )
 
 
+class SidebarScrollArea(QScrollArea):
+    """Vertical-only scroll area whose minimum width is what its content
+    needs plus the vertical scrollbar (X02).
+
+    With horizontal scrolling off, a viewport narrower than the content's
+    minimum width clips the right edge (rc3 on Windows, 1392 px window:
+    the last digit of "Copies 60" and the end of "installed" were cut).
+    The previous fixed 400 px minimum ignored the scrollbar and the
+    platform's font metrics. Here the minimum is recomputed from the live
+    layout (fonts, DPI, long labels), and the scrollbar width is always
+    reserved so the content never sits under it.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+
+    def setWidget(self, widget) -> None:  # noqa: N802 - Qt override
+        super().setWidget(widget)
+        widget.installEventFilter(self)
+        self.updateGeometry()
+
+    def eventFilter(self, obj, event):  # noqa: N802 - Qt override
+        if obj is self.widget() and event.type() == QEvent.LayoutRequest:
+            self.updateGeometry()  # content minimum may have changed
+        return super().eventFilter(obj, event)
+
+    def _needed_width(self) -> int:
+        w = self.widget()
+        content = 0 if w is None else w.minimumSizeHint().width()
+        bar = self.style().pixelMetric(QStyle.PM_ScrollBarExtent, None, self)
+        bar = max(bar, self.verticalScrollBar().sizeHint().width())
+        return content + bar + 2 * self.frameWidth()
+
+    def minimumSizeHint(self):  # noqa: N802 - Qt override
+        hint = super().minimumSizeHint()
+        return QSize(max(hint.width(), self._needed_width()), hint.height())
+
+    def sizeHint(self):  # noqa: N802 - Qt override
+        hint = super().sizeHint()
+        return QSize(max(hint.width(), self._needed_width()), hint.height())
+
+
+def analysis_inputs(cfg: AnalysisConfig) -> dict:
+    """The part of a configuration that determines the analysed numbers.
+
+    Used to tell whether the shown result still matches the left panel
+    (X01). Presentation settings (plot, style, output formats, the
+    sequence-track and feature-lane visibility) and the locus selection
+    are excluded: changing them never makes the shown result outdated.
+    """
+    d = copy.deepcopy(cfg.to_dict())
+    keep = {k: d.get(k) for k in ("assembly", "repeat", "tracks", "filters",
+                                  "annotations", "sequence", "chrom_alias")}
+    keep["annotations"] = {k: v for k, v in (keep["annotations"] or {}).items()
+                           if k != "show_in_plots"}
+    keep["sequence"] = {k: v for k, v in (keep["sequence"] or {}).items()
+                        if k != "show_track"}
+    return keep
+
+
 class MainWindow(QMainWindow):
     def __init__(self, store: ReferenceStore | None = None,
                  theme_pref: str = DEFAULT_THEME):
         super().__init__()
         self.setWindowTitle(f"TEscope {__version__}")
+        # preferred size; limited to the available screen when first shown
+        # (RC5-02 / RC5-LINUX-UI-01: a fixed 1280x820 exceeded a
+        # 150 %-scaled 1920x1080 screen)
         self.resize(1280, 820)
+        self._screen_tracker = None
         self.setAcceptDrops(True)
         self.store = store or ReferenceStore()
         self._threads: list = []  # keep worker/thread refs alive
         self._fetch_message = ""
         self._repeat_annotation = None  # derived frame for the selected repeat
         self._theme_pref = theme_pref if theme_pref in THEMES else DEFAULT_THEME
+        # Result ownership (X01). The epoch advances whenever the shown
+        # result stops describing the selected inputs (project opened,
+        # reference or TE changed, run failed); a run that completes under
+        # an older epoch is discarded instead of being shown.
+        self._inputs_epoch = 0
+        self._run_epoch: int | None = None
+        self._run_inputs: dict | None = None
+        self._pending_identity: tuple[str, str] | None = None
+        self._shown_result = None
+        self._shown_inputs: dict | None = None
 
         central = QWidget()
         central_lay = QVBoxLayout(central)
@@ -63,6 +143,10 @@ class MainWindow(QMainWindow):
         central_lay.setSpacing(0)
         central_lay.addWidget(self._build_header())
         splitter = QSplitter(Qt.Horizontal)
+        self.splitter = splitter
+        # neither pane collapses to nothing: Run and the export controls
+        # stay reachable at any splitter position (RC5-02 matrix)
+        splitter.setChildrenCollapsible(False)
         central_lay.addWidget(splitter, 1)
         self.setCentralWidget(central)
 
@@ -79,15 +163,11 @@ class MainWindow(QMainWindow):
         # each other. The primary Run action stays pinned below the scroll
         # area so it is always visible. (Visual robustness only — same
         # widgets, same behavior.)
-        from PySide6.QtWidgets import QScrollArea
-
-        left_scroll = QScrollArea()
+        left_scroll = SidebarScrollArea()
         left_scroll.setObjectName("leftScroll")
-        left_scroll.setWidgetResizable(True)
         left_scroll.setFrameShape(QScrollArea.NoFrame)
-        left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         left_scroll.setWidget(left)
-        left_scroll.setMinimumWidth(400)
+        self.left_scroll = left_scroll
 
         self.run_btn = QPushButton("Run analysis")
         self.run_btn.setObjectName("primaryButton")
@@ -107,6 +187,7 @@ class MainWindow(QMainWindow):
         splitter.addWidget(left_col)
 
         self.results = ResultsView()
+        self.results.export_guard = self._confirm_export_of_shown_result
         splitter.addWidget(self.results)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
@@ -123,7 +204,7 @@ class MainWindow(QMainWindow):
         help_menu.addAction("About TEscope", self._about)
 
         # status bar
-        self.status_label = QLabel("Ready")
+        self.status_label = _ElidedLabel("Ready")
         self.status_label.setObjectName("statusMessage")
         self.statusBar().addWidget(self.status_label, 1)
         self.progress = QProgressBar()
@@ -149,6 +230,23 @@ class MainWindow(QMainWindow):
         self._project_base: AnalysisConfig | None = None
 
         self._refresh_assemblies()
+
+    def showEvent(self, event):  # noqa: N802 - Qt override
+        super().showEvent(event)
+        if self._screen_tracker is None:  # first show: fit the screen
+            from .screen_fit import (
+                ScreenTracker,
+                center_on_available,
+                fitted_size,
+            )
+
+            if not (self.isMaximized() or self.isFullScreen()):
+                size = fitted_size(self, self.size())
+                self.resize(size)
+                center_on_available(self, size)
+            self._screen_tracker = ScreenTracker(self)
+            # again once the window manager has added the real frame
+            self._screen_tracker.place_later(150)
 
     # -- chrome (visual only) ----------------------------------------------
 
@@ -223,14 +321,72 @@ class MainWindow(QMainWindow):
         installed = self.store.installed_assemblies()
         self.selection.genome.set_assemblies(known, installed)
 
+    # -- result ownership (X01) -------------------------------------------
+
+    def _invalidate_result(self, message: str | None = None) -> None:
+        """The shown result (and any running analysis) no longer describes
+        the selected inputs: clear it and make a pending run obsolete."""
+        self._inputs_epoch += 1
+        self._shown_result = None
+        self._shown_inputs = None
+        if message is None:
+            self.results.clear_result()
+        else:
+            self.results.clear_result(message)
+
+    def _identity_changed(self, *, assembly: str | None = None,
+                          repeat: str | None = None) -> None:
+        """Clear when the analysed identity (reference assembly or TE) is
+        replaced. Re-selecting the same identity keeps the result."""
+        shown = self.results.result
+        idents = [self._pending_identity]
+        if shown is not None:
+            idents.append((shown.config.assembly, shown.config.repeat.name))
+        for ident in idents:
+            if ident is None:
+                continue
+            if ((assembly is not None and assembly != ident[0])
+                    or (repeat is not None and repeat != ident[1])):
+                self._invalidate_result()
+                return
+
+    def _confirm_export_of_shown_result(self) -> bool:
+        """Export guard: True when the shown result matches the left panel;
+        otherwise ask, naming the analysis whose files would be written.
+        The exported provenance is always the shown result's own
+        configuration, never the current panel settings."""
+        r = self.results.result
+        if r is None:
+            return False
+        if r is not self._shown_result or self._shown_inputs is None:
+            return True  # not produced by this window's Run (tests/tools)
+        try:
+            current = analysis_inputs(self.collect_config())
+        except Exception:  # noqa: BLE001 - incomplete panel = differs
+            current = None
+        if current == self._shown_inputs:
+            return True
+        answer = QMessageBox.question(
+            self, "Export the shown result?",
+            "The settings in the left panel have changed since the shown "
+            "result was computed.\n\n"
+            f"The export will contain the shown result — "
+            f"{r.repeat_name} on {r.config.assembly}, "
+            f"{r.n_selected:,}/{r.n_annotated:,} copies — together with the "
+            "settings that produced it (analysis.yaml / .figure.json), not "
+            "the current settings. Run analysis first to export results for "
+            "the current settings.\n\nExport the shown result anyway?",
+            QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
+        return answer == QMessageBox.Yes
+
     def _on_assembly_changed(self, assembly: str):
+        self._identity_changed(assembly=assembly)
         self._repeat_annotation = None
         self.selection.filters.show_counts(None)
         if not self.store.is_installed(assembly):
+            # nothing of another assembly may remain selectable (D01)
             self.selection.te.set_hierarchy(None)
-            self.status_label.setText(
-                f"Reference annotation for {assembly} not yet downloaded"
-            )
+            self.status_label.setText(self._missing_reference_text(assembly))
             return
         try:
             hierarchy = self.store.hierarchy(assembly)
@@ -243,6 +399,15 @@ class MainWindow(QMainWindow):
             f"{len(hierarchy):,} repeat names"
         )
 
+    def _missing_reference_text(self, assembly: str) -> str:
+        """What to do when ``assembly`` is not installed on this computer."""
+        if self.selection.genome.is_known(assembly):
+            return (f"Reference annotation for {assembly} is not downloaded "
+                    "yet — use Download annotation")
+        return (f"Reference annotation '{assembly}' is not installed on this "
+                "computer — use Import custom… with that RepeatMasker file "
+                f"and the name '{assembly}'")
+
     def _fetch_assembly(self, assembly: str):
         worker = FetchWorker(self.store, assembly)
         self._run_fetch(worker, f"Downloading {assembly} annotation…")
@@ -254,8 +419,14 @@ class MainWindow(QMainWindow):
         )
         if not rm_path:
             return
+        # a project that asked for a missing custom assembly suggests its
+        # name, so the import satisfies that project
+        current = self.selection.genome.current()
+        suggested = (current if current and not self.store.is_installed(current)
+                     and not self.selection.genome.is_known(current) else "")
         name, ok = QInputDialog.getText(
-            self, "Assembly name", "Name for this custom assembly:"
+            self, "Assembly name", "Name for this custom assembly:",
+            text=suggested,
         )
         if not ok or not name.strip():
             return
@@ -294,6 +465,16 @@ class MainWindow(QMainWindow):
         self.status_label.setText(f"Installed {assembly}")
         self._refresh_assemblies()
         self.selection.genome.set_current(assembly)
+        # recovery: the open project asked for exactly this reference —
+        # restore its repeat now instead of asking for a reopen
+        base = self._project_base
+        if (base is not None and base.assembly == assembly
+                and base.repeat.name
+                and not self.selection.te.current_repeat()):
+            if self.selection.te.select_repeat(base.repeat.name):
+                self.status_label.setText(
+                    f"Installed {assembly}; restored repeat {base.repeat.name} "
+                    "of the open project")
 
     def _on_fetch_failed(self, msg: str):
         self.progress.setVisible(False)
@@ -304,6 +485,7 @@ class MainWindow(QMainWindow):
     # -- TE / filters ------------------------------------------------------
 
     def _on_repeat_selected(self, repeat_name: str):
+        self._identity_changed(repeat=repeat_name)
         assembly = self.selection.genome.current()
         try:
             sub = self.store.select_repeat(assembly, repeat_name)
@@ -452,7 +634,7 @@ class MainWindow(QMainWindow):
     def collect_config(self) -> AnalysisConfig:
         cfg = AnalysisConfig(
             assembly=self.selection.genome.current(),
-            repeat=RepeatSelection(name=self.selection.te.current_repeat()),
+            repeat=RepeatSelection(name=self._repeat_for_config()),
             tracks=self.tracks.track_configs(),
             filters=self.selection.filters.filter_config(),
         )
@@ -474,8 +656,16 @@ class MainWindow(QMainWindow):
         panel = self.selection.annotation
         cfg.annotations = AnnotationConfig(
             enabled=panel.enable_check.isChecked(),
-            provider="dfam",
+            # The GUI has no provider or 'required' control: an opened
+            # project's values are written back unchanged (Windows LT-05:
+            # provider 'none' was saved as 'dfam'); a new project keeps
+            # the model defaults.
+            provider=(base.annotations.provider if base is not None
+                      else AnnotationConfig.provider),
+            required=(base.annotations.required if base is not None
+                      else AnnotationConfig.required),
             user_features=panel.user_feature_records(),
+            user_features_file=panel.project_features_file(),
             feature_files=panel.feature_file_entries(),
             show_in_plots=panel.show_check.isChecked(),
         )
@@ -487,10 +677,33 @@ class MainWindow(QMainWindow):
                 self.results.result.config.sequence.show_track
         return cfg
 
-    def apply_config(self, cfg: AnalysisConfig) -> None:
+    def _repeat_for_config(self) -> str:
+        """The selected repeat; while the open project's reference (or its
+        repeat) is unavailable, the project's own repeat name is kept so a
+        save writes back what was requested — never another assembly's."""
+        name = self.selection.te.current_repeat()
+        base = self._project_base
+        if (not name and base is not None
+                and base.assembly == self.selection.genome.current()):
+            return base.repeat.name
+        return name
+
+    def apply_config(self, cfg: AnalysisConfig) -> bool:
+        """Make ``cfg`` the active project. Returns False when its repeat
+        is not available in the installed annotation.
+
+        Everything that belongs to the previously shown analysis is
+        dropped first: its result (and with it the locus selection, the
+        applied subset and the inspector), and the TE search filter.
+        Only the new project's own saved state is restored.
+        """
         self._project_base = cfg
+        self._invalidate_result()
         self.selection.genome.set_current(cfg.assembly)
-        self.selection.te.select_repeat(cfg.repeat.name)
+        found = self.selection.te.select_repeat(cfg.repeat.name)
+        if not found:
+            self._repeat_annotation = None
+            self.selection.filters.show_counts(None)
         self.selection.filters.apply_filter_config(cfg.filters)
         self.tracks.set_track_configs(cfg.tracks)
         self.results.yaxis_combo.setCurrentText(cfg.plot.y_axis)
@@ -503,8 +716,10 @@ class MainWindow(QMainWindow):
         panel.show_check.setChecked(cfg.annotations.show_in_plots)
         panel.set_user_feature_records(cfg.annotations.user_features)
         panel.set_feature_file_entries(cfg.annotations.feature_files)
+        panel.set_project_features_file(cfg.annotations.user_features_file)
         self.selection.sequence.apply_sequence_config(cfg.sequence)
         self.results.loci_tab.apply_loci_config(cfg.loci)
+        return found
 
     def save_project(self):
         try:
@@ -532,8 +747,47 @@ class MainWindow(QMainWindow):
         except Exception as e:  # noqa: BLE001
             QMessageBox.critical(self, "Cannot open project", str(e))
             return
-        self.apply_config(cfg)
-        self.status_label.setText(f"Project loaded: {path}")
+        found = self.apply_config(cfg)
+        changed = self.selection.annotation.changed_feature_files()
+        if found and changed:
+            # the recorded checksum is kept; never silently re-blessed.
+            # The warning leads the message: the status line is elided
+            # on the right, and a long project path must not hide it.
+            self._set_status_state("warn")
+            self.status_label.setText(
+                f"{len(changed)} feature file(s) changed since attached "
+                "(SHA-256 differs from the project; see Feature files) — "
+                f"project loaded: {path}")
+            return
+        if found:
+            self._set_status_state("ok")
+            self.status_label.setText(f"Project loaded: {path}")
+            return
+        self._set_status_state("warn")
+        if not self.store.is_installed(cfg.assembly):
+            if self.selection.genome.is_known(cfg.assembly):
+                how = "use Download annotation"
+            else:
+                how = (f"use Import custom… with that RepeatMasker file and "
+                       f"the name '{cfg.assembly}'")
+            why = (f"the reference annotation for '{cfg.assembly}' is not "
+                   f"installed on this computer ({how}). Nothing from the "
+                   "previously selected assembly is used; Run analysis stays "
+                   "blocked until it is installed")
+        else:
+            why = (f"repeat '{cfg.repeat.name}' is not in the installed "
+                   f"'{cfg.assembly}' annotation")
+        if changed:
+            why += (f"; also, {len(changed)} feature file(s) changed since "
+                    "attached (SHA-256 differs from the project)")
+        self.status_label.setText(
+            f"Project loaded: {path} — {why}")
+        QMessageBox.warning(
+            self, "Project loaded with a missing reference",
+            f"The project was loaded, but {why}.\n\n"
+            "After installing or importing that annotation the project's "
+            "repeat is selected again; if it is not, open the project "
+            "again.")
 
     # -- analysis ----------------------------------------------------------
 
@@ -547,11 +801,14 @@ class MainWindow(QMainWindow):
         if not self.store.is_installed(cfg.assembly):
             QMessageBox.warning(
                 self, "Cannot run",
-                f"Reference annotation for {cfg.assembly} is not yet downloaded.",
+                self._missing_reference_text(cfg.assembly) + ".",
             )
             return
         self.run_btn.setEnabled(False)
         self.progress.setVisible(True)
+        self._run_epoch = self._inputs_epoch
+        self._run_inputs = analysis_inputs(cfg)
+        self._pending_identity = (cfg.assembly, cfg.repeat.name)
         worker = AnalysisWorker(cfg, self.store)
         thread = start_in_thread(worker, self)
         self._threads.append((thread, worker))
@@ -570,7 +827,19 @@ class MainWindow(QMainWindow):
     def _on_result(self, result: AnalysisResult):
         self.run_btn.setEnabled(True)
         self.progress.setVisible(False)
+        current_run = self._run_epoch == self._inputs_epoch
+        self._pending_identity = None
+        if not current_run:
+            # the inputs were replaced while it ran: never show it as theirs
+            self._set_status_state("warn")
+            self.status_label.setText(
+                f"An analysis of {result.repeat_name} on "
+                f"{result.config.assembly} finished after the settings were "
+                "changed; its result was discarded — Run analysis again")
+            return
         self.results.show_result(result)
+        self._shown_result = result
+        self._shown_inputs = self._run_inputs
         msg = (
             f"{result.repeat_name}: {result.n_selected:,}/{result.n_annotated:,} "
             "copies analyzed"
@@ -587,9 +856,19 @@ class MainWindow(QMainWindow):
     def _on_failed(self, message: str):
         self.run_btn.setEnabled(True)
         self.progress.setVisible(False)
+        self._pending_identity = None
+        had_result = self.results.result is not None
+        # a refused run must not leave an earlier result looking like its
+        # outcome (X01): clear it; nothing is exportable until a run succeeds
+        self._invalidate_result(
+            "Analysis failed — no result is shown. Fix the reported problem "
+            "and Run analysis again.")
         self._set_status_state("error")
-        self.status_label.setText("Analysis failed")
-        QMessageBox.critical(self, "Analysis failed", message)
+        self.status_label.setText("Analysis failed — no result is shown")
+        note = ("No result is shown: the previous result was cleared because "
+                "it does not reflect these settings." if had_result
+                else "No result is shown.")
+        QMessageBox.critical(self, "Analysis failed", f"{message}\n\n{note}")
 
     def _about(self):
         from .widgets.about_dialog import AboutDialog

@@ -33,6 +33,21 @@ ORF2	3067	6889	+	ORF2	CDS		L1 literature
   accepted for `target: genome`; the convention is taken from the
   format specification, never inferred from values.
 
+Provenance: the SHA-256 of an imported file and its free-text `#`
+comment lines (e.g. how the coordinates were derived) are recorded in
+`features_used.json` and in every figure sidecar. The GUI stores the
+checksum in the project (`annotations.feature_files[].sha256`); if the
+file changes later, the next run reports the mismatch as a warning and
+records both checksums. A project entry that names only a path gets the
+checksum of the file's current bytes when the project is opened in the
+GUI (if the file can be read), so a saved project always carries it. A
+recorded checksum is never replaced: when the file no longer matches,
+opening the project shows the file as "changed since attached" (both
+checksums in the tooltip); re-attach the file to accept its new
+content. Consensus features from a file are drawn in the
+**user-defined** lane of the feature strip (see plot-style.md) — never
+as database-verified annotation.
+
 Validation rejects: unknown/duplicate IDs, end <= start, negative
 coordinates, out-of-bounds vs a known reference length, unknown
 strand values, dangling parent_id, contig names absent from the

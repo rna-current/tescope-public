@@ -26,7 +26,7 @@ def load_config(path: str | os.PathLike) -> AnalysisConfig:
     if not isinstance(data, dict):
         raise ConfigError(f"{p}: config must be a mapping")
     cfg = AnalysisConfig.from_dict(data)
-    _resolve_track_paths(cfg, p.parent)
+    _resolve_input_paths(cfg, p.parent)
     return cfg
 
 
@@ -42,12 +42,26 @@ def save_config(cfg: AnalysisConfig, path: str | os.PathLike) -> None:
         )
 
 
-def _resolve_track_paths(cfg: AnalysisConfig, base: Path) -> None:
-    """Track paths in a config file are relative to the config's directory."""
+def _abs(value: str, base: Path) -> str:
+    if value and not Path(value).is_absolute():
+        return str((base / value).resolve())
+    return value
+
+
+def _resolve_input_paths(cfg: AnalysisConfig, base: Path) -> None:
+    """EVERY input path in a project file is relative to the file's own
+    directory: signal tracks, the user feature file, attached feature
+    files, the consensus sequence file and the locus-estimate table.
+    (Until 0.2.1 only tracks and ``user_features_file`` were resolved, so
+    a project with a relative FASTA path opened from another working
+    directory could not find its sequence.) The output directory is
+    deliberately left as written."""
     for t in cfg.tracks:
-        tp = Path(t.file)
-        if not tp.is_absolute():
-            t.file = str((base / tp).resolve())
-    uf = cfg.annotations.user_features_file
-    if uf and not Path(uf).is_absolute():
-        cfg.annotations.user_features_file = str((base / uf).resolve())
+        t.file = _abs(t.file, base)
+    cfg.annotations.user_features_file = _abs(
+        cfg.annotations.user_features_file, base)
+    for entry in cfg.annotations.feature_files or []:
+        if isinstance(entry, dict) and entry.get("path"):
+            entry["path"] = _abs(str(entry["path"]), base)
+    cfg.sequence.path = _abs(cfg.sequence.path, base)
+    cfg.loci.estimates_file = _abs(cfg.loci.estimates_file, base)

@@ -2,7 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # ci-build/** = private candidate builds (package-apps.yml); run the
+    # test matrix on exactly the same commit
+    branches: [main, "ci-build/**"]
   pull_request:
   workflow_dispatch:
 
@@ -107,6 +109,24 @@ jobs:
         # NOTE: offscreen tests verify wiring, not real usability.
         # Real-device GUI validation on Windows/macOS is required before
         # release (docs/limitations.md).
+      - name: Offscreen GUI layout + typography tests (one process per module)
+        # The test job has no PySide6, so these modules skipped their Qt
+        # parts there; run them with the gui extra on every OS. Separate
+        # processes: one long pytest process over all GUI modules is known
+        # to hang locally (pre-existing, see rc5 CANDIDATE_TESTS).
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          for m in test_gui_screen_fit test_collection_faces test_figure_typography \
+                   test_typography_rendering test_gui_fix_regressions \
+                   test_gui_missing_assembly test_gui_project_state \
+                   test_gui_result_currency test_gui_sidebar_layout test_loci_gui \
+                   test_style_presets_refocus test_about_documents test_gui_refcount_release \
+                   test_browser test_notices_encoding test_packaged_resources \
+                   test_gui_plot_viewport test_gui_dialog_fit test_gui_feature_strip; do
+            echo "== $m" | tee -a joblog.txt
+            uv run pytest "tests/unit/$m.py" -q -rs -o addopts="" 2>&1 | tee -a joblog.txt
+          done
       - name: Publish job log
         if: always()
         env:

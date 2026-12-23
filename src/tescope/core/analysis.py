@@ -411,6 +411,17 @@ def _attach_feature_files(
                         cons_length=result.cons_length,
                     )
                 result.features.user_features.extend(feats)
+                prov = parsed.provenance()
+                expected = str(entry.get("sha256", "") or "").lower()
+                if expected:
+                    prov["expected_sha256"] = expected
+                    if expected != parsed.sha256:
+                        result.warnings.append(
+                            f"{path}: SHA-256 differs from the value recorded "
+                            f"when the file was attached ({expected[:12]}… vs "
+                            f"{parsed.sha256[:12]}…); the file changed since "
+                            "then — re-attach it to accept the new content.")
+                result.features.files.append(prov)
                 result.warnings.append(
                     f"{len(feats)} consensus feature(s) imported from "
                     f"{path} (user-defined lane)."

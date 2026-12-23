@@ -81,20 +81,23 @@ Copy C:           ========
 ## Installation
 
 Download a build for your platform from the
-[releases page](https://github.com/rna-current/tescope-public/releases)
-(Windows installer or portable zip, macOS arm64 app, Linux x86_64
-bundle; all **unsigned** — see [RELEASE_NOTES.md](RELEASE_NOTES.md) for
-the validation scope of each), or install the Python package from the
-wheel attached to the same release:
+[releases page](https://github.com/rna-current/tescope-public/releases):
+Windows installer or portable zip, macOS arm64 app, Linux x86_64 bundle
+(no Python needed; all **unsigned**), or the Python wheel for the
+command line. **[docs/installation.md](docs/installation.md)** gives the
+steps for each system: checksum verification (including PowerShell
+`Get-FileHash`), the security prompt of unsigned builds, the first
+start, and how to obtain the reference annotation — also by hand when
+the built-in download is blocked.
 
 ```bash
-pip install tescope-0.2.1-py3-none-any.whl            # core + CLI
-pip install "tescope-0.2.1-py3-none-any.whl[gui]"     # with the desktop GUI
-pip install "tescope-0.2.1-py3-none-any.whl[bam]"     # BAM coverage (Linux/macOS)
+pip install "tescope-<version>-py3-none-any.whl[gui]"   # wheel from the release (not on PyPI)
 ```
 
-Every release asset has a `.sha256` companion
-(`sha256sum -c <file>.sha256`).
+First analysis in two minutes: unpack the acceptance pack from the same
+release and follow its `QUICKSTART.md` (synthetic data, no reference
+download). [RELEASE_NOTES.md](RELEASE_NOTES.md) states what was
+validated on each platform.
 
 or, for development, with [uv](https://docs.astral.sh/uv/):
 
@@ -159,7 +162,9 @@ TEscope. See `docs/reference-data.md` for provenance and licensing notes.
 
 ## Citation
 
-Please cite the archived release you used. Version 0.2.1:
+Please cite the archived release of the version you used. All archived
+versions: https://doi.org/10.5281/zenodo.24458255 (concept DOI; each version
+also has its own DOI on that Zenodo page). For example, version 0.2.1:
 
 > Ha, H. (2026). TEscope (v0.2.1). Zenodo. https://doi.org/10.5281/zenodo.24458256
 

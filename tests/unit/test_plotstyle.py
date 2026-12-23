@@ -141,7 +141,8 @@ class TestConfigIntegration:
         p = tmp_path / "old.yaml"
         p.write_text(
             f"assembly: testasm\nrepeat:\n  name: TST1\n"
-            f"tracks:\n  - file: {golden_dir['bigwig']}\n"
+            f"tracks:\n  - file: {golden_dir['bigwig']}\n",
+            encoding="utf-8",
         )
         cfg = load_config(p)
         assert cfg.style.preset == "screen"  # defaults, renders as before
@@ -319,7 +320,7 @@ class TestExport:
         res = run_analysis(cfg_for(golden_dir), store=golden_store)
         fig = build_figure(res, mode="overlay")
         save_figure(fig, tmp_path / "v", ["svg"], res)
-        svg = (tmp_path / "v.svg").read_text()
+        svg = (tmp_path / "v.svg").read_text(encoding="utf-8")
         assert "<path" in svg  # vector paths, not an embedded raster
         assert "image/png" not in svg
 
@@ -344,5 +345,5 @@ class TestExport:
         assert any(f.suffix == ".svg" for f in figs)
         assert any(f.suffix == ".pdf" for f in figs)
         # style serialized into the exported analysis.yaml
-        text = (tmp_path / "analysis.yaml").read_text()
+        text = (tmp_path / "analysis.yaml").read_text(encoding="utf-8")
         assert "grayscale" in text and "outside right" in text

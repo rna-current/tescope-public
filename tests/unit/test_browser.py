@@ -49,7 +49,7 @@ def qapp():
 @pytest.fixture(scope="module")
 def seq_fasta(tmp_path_factory):
     p = tmp_path_factory.mktemp("seq") / "tst1.fa"
-    p.write_text(f">TST1#LINE/TST synthetic test consensus\n{SEQ1000}\n")
+    p.write_text(f">TST1#LINE/TST synthetic test consensus\n{SEQ1000}\n", encoding="utf-8")
     return p
 
 
@@ -247,7 +247,7 @@ class TestCapabilityGating:
         from tescope.gui.widgets.results import ResultsView
 
         bad = tmp_path / "bad.fa"
-        bad.write_text(">TST1\n" + "ACGT" * 300 + "\n")  # 1200 != 1000
+        bad.write_text(">TST1\n" + "ACGT" * 300 + "\n", encoding="utf-8")  # 1200 != 1000
         res = run_analysis(_cfg(golden_dir, bad), store=golden_store)
         assert res.sequence.status == "incompatible"
         rv = ResultsView()

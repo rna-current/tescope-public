@@ -45,7 +45,7 @@ def _cfg(golden_dir, **kw):
 
 def test_template_consensus_parse(tmp_path):
     p = tmp_path / "f.tsv"
-    p.write_text(TEMPLATE)
+    p.write_text(TEMPLATE, encoding="utf-8")
     r = parse_feature_file(str(p))
     assert r.target == "consensus" and r.reference == "TST1"
     assert [f.feature_id for f in r.features] == ["ORF1", "UTR5", "SUB"]
@@ -54,7 +54,7 @@ def test_template_consensus_parse(tmp_path):
 
 def test_template_rejects_amino_acid_coordinates(tmp_path):
     p = tmp_path / "f.tsv"
-    p.write_text(TEMPLATE.replace("# target:", "# units: aa\n# target:"))
+    p.write_text(TEMPLATE.replace("# target:", "# units: aa\n# target:"), encoding="utf-8")
     with pytest.raises(FeatureFileError, match="amino-acid"):
         parse_feature_file(str(p))
 
@@ -65,7 +65,8 @@ def test_template_validation_collects_errors(tmp_path):
         "# tescope-features v1\n# target: consensus\n"
         "feature_id\tstart\tend\tstrand\tparent_id\n"
         "A\t100\t50\t+\t\n"  # end <= start
-        "A\t10\t20\t?\tGHOST\n"  # dup id, bad strand, dangling parent
+        "A\t10\t20\t?\tGHOST\n",  # dup id, bad strand, dangling parent
+        encoding="utf-8",
     )
     with pytest.raises(FeatureFileError) as exc:
         parse_feature_file(str(p))
@@ -80,14 +81,16 @@ def test_template_genome_target_requires_contig(tmp_path):
     p.write_text(
         "# tescope-features v1\n# target: genome\n# reference: testasm\n"
         "feature_id\tstart\tend\n"
-        f"{gd.CHROM}:geneA\t9000\t9500\n"
+        f"{gd.CHROM}:geneA\t9000\t9500\n",
+        encoding="utf-8",
     )
     r = parse_feature_file(str(p))
     assert r.features[0].chrom == gd.CHROM
     assert r.features[0].feature_id == "geneA"
     p.write_text(
         "# tescope-features v1\n# target: genome\n# reference: testasm\n"
-        "feature_id\tstart\tend\nnocontig\t1\t2\n"
+        "feature_id\tstart\tend\nnocontig\t1\t2\n",
+        encoding="utf-8",
     )
     with pytest.raises(FeatureFileError, match="contig"):
         parse_feature_file(str(p))
@@ -98,7 +101,7 @@ def test_template_genome_target_requires_contig(tmp_path):
 
 def test_bed_is_zero_based_half_open_by_spec(tmp_path):
     p = tmp_path / "f.bed"
-    p.write_text(f"{gd.CHROM}\t100\t200\tgeneA\t0\t+\n")
+    p.write_text(f"{gd.CHROM}\t100\t200\tgeneA\t0\t+\n", encoding="utf-8")
     r = parse_feature_file(str(p))
     f = r.features[0]
     assert (f.start, f.end, f.strand, f.chrom) == (100, 200, "+", gd.CHROM)
@@ -110,7 +113,8 @@ def test_gff3_one_based_inclusive_converted(tmp_path):
     p.write_text(
         "##gff-version 3\n"
         f"{gd.CHROM}\tsrc\tgene\t101\t200\t.\t+\t.\tID=geneA;Name=GeneA\n"
-        f"{gd.CHROM}\tsrc\texon\t101\t150\t.\t+\t.\tID=ex1;Parent=geneA\n"
+        f"{gd.CHROM}\tsrc\texon\t101\t150\t.\t+\t.\tID=ex1;Parent=geneA\n",
+        encoding="utf-8",
     )
     r = parse_feature_file(str(p))
     f = r.features[0]
@@ -123,7 +127,8 @@ def test_gff3_one_based_inclusive_converted(tmp_path):
 def test_bed_duplicate_names_suffixed_not_merged(tmp_path):
     p = tmp_path / "f.bed"
     p.write_text(
-        f"{gd.CHROM}\t10\t20\tX\t0\t+\n{gd.CHROM}\t30\t40\tX\t0\t+\n"
+        f"{gd.CHROM}\t10\t20\tX\t0\t+\n{gd.CHROM}\t30\t40\tX\t0\t+\n",
+        encoding="utf-8",
     )
     r = parse_feature_file(str(p))
     assert [f.feature_id for f in r.features] == ["X", "X#2"]
@@ -135,14 +140,14 @@ def test_bed_duplicate_names_suffixed_not_merged(tmp_path):
 
 def test_genome_attach_assembly_and_contig_gates(tmp_path):
     p = tmp_path / "f.bed"
-    p.write_text(f"{gd.CHROM}\t100\t200\tgeneA\n")
+    p.write_text(f"{gd.CHROM}\t100\t200\tgeneA\n", encoding="utf-8")
     parsed = parse_feature_file(str(p))
     with pytest.raises(FeatureFileError, match="assembly"):
         attach_genome_features(parsed, "testasm", "hg38", [gd.CHROM])
     with pytest.raises(FeatureFileError, match="no assembly declared"):
         attach_genome_features(parsed, "testasm", "", [gd.CHROM])
     p2 = tmp_path / "g.bed"
-    p2.write_text("chrUnknown\t1\t2\tz\n")
+    p2.write_text("chrUnknown\t1\t2\tz\n", encoding="utf-8")
     parsed2 = parse_feature_file(str(p2))
     with pytest.raises(FeatureFileError, match="contig"):
         attach_genome_features(parsed2, "testasm", "testasm", [gd.CHROM])
@@ -157,9 +162,9 @@ def test_genome_attach_assembly_and_contig_gates(tmp_path):
 
 def test_feature_files_through_run_analysis(golden_dir, golden_store, tmp_path):
     cons = tmp_path / "cons.tsv"
-    cons.write_text(TEMPLATE)
+    cons.write_text(TEMPLATE, encoding="utf-8")
     gen = tmp_path / "genes.bed"
-    gen.write_text(f"{gd.CHROM}\t9000\t9500\tneighborGene\t0\t+\n")
+    gen.write_text(f"{gd.CHROM}\t9000\t9500\tneighborGene\t0\t+\n", encoding="utf-8")
     cfg = _cfg(golden_dir)
     cfg.annotations.feature_files = [
         {"path": str(cons)},
@@ -176,7 +181,7 @@ def test_feature_files_through_run_analysis(golden_dir, golden_store, tmp_path):
 
 def test_wrong_consensus_model_withheld(golden_dir, golden_store, tmp_path):
     cons = tmp_path / "cons.tsv"
-    cons.write_text(TEMPLATE.replace("# reference: TST1", "# reference: L1HS"))
+    cons.write_text(TEMPLATE.replace("# reference: TST1", "# reference: L1HS"), encoding="utf-8")
     cfg = _cfg(golden_dir)
     cfg.annotations.feature_files = [{"path": str(cons)}]
     with pytest.raises(AnalysisError, match="L1HS"):
@@ -187,7 +192,8 @@ def test_out_of_bounds_consensus_feature_fails(golden_dir, golden_store, tmp_pat
     cons = tmp_path / "cons.tsv"
     cons.write_text(
         "# tescope-features v1\n# target: consensus\n# reference: TST1\n"
-        "feature_id\tstart\tend\nTOObig\t0\t5000\n"
+        "feature_id\tstart\tend\nTOObig\t0\t5000\n",
+        encoding="utf-8",
     )
     cfg = _cfg(golden_dir)
     cfg.annotations.feature_files = [{"path": str(cons)}]

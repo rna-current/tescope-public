@@ -2,9 +2,17 @@
 
 ## GUI
 
-1. **Open TEscope** (`tescope-gui`, or the desktop app once installed).
+New here? The fastest complete walk-through uses the synthetic
+acceptance pack from the release page — its `QUICKSTART.md` takes about
+two minutes and needs no download of reference data.
+
+1. **Open TEscope** (the packaged app, or `tescope gui` with the wheel;
+   see [installation](installation.md)).
 2. **Choose genome** — e.g. `hg38`. The first time, click *Download
-   annotation* (one-time, ~10 min; cached afterwards).
+   annotation* (one-time; ~180 MB for hg38 plus a few minutes of
+   indexing; cached afterwards). If the download is blocked, use
+   *Import custom…* with the file downloaded in a browser
+   ([installation, step 4](installation.md)).
 3. **Choose TE** — browse Class → Family → Name, or type `L1HS` in the
    search box. The copy count is shown next to each name.
 4. **Drag & drop signal files** — bigWig/bedGraph coverage, BED/narrowPeak
@@ -14,10 +22,15 @@
 5. **Set filters** (optional) — e.g. *Minimum consensus coverage ≥ 0.5* to
    drop small fragments. The panel shows how many copies remain.
 6. **Run.**
-7. **Inspect** — Profile tab (stacked or overlay view), Heatmap tab
-   (per-copy signal), QC tab (counts, denominators, warnings).
+7. **Inspect** — Profile tab (stacked, overlay or fragments view),
+   Heatmap tab (per-copy signal), Loci tab (every analyzed copy;
+   *Inspect…* one copy, or select rows and press *Compare with
+   eligible* to analyze an explicit subset), QC tab (counts,
+   denominators, warnings).
 8. **Export** — *Export figure…* (PNG/SVG/PDF), *Export data…* (all result
-   tables as TSV), *File → Save project…* (YAML that reproduces the run).
+   tables as TSV), *File ▸ Save project…* (YAML that reproduces the run;
+   reopen it with *File ▸ Open project…* — file paths inside a project
+   are relative to the project file, so a project folder can be moved).
 
 ## CLI
 

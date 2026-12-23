@@ -74,7 +74,8 @@ class AnnotationConfig:
     # imported feature files (docs/feature-import.md): list of mappings
     # {path, target: consensus|genome (optional for template TSV, which
     # declares it), reference: model name / assembly (optional when the
-    # file declares it)}
+    # file declares it), sha256: file checksum recorded at attach time
+    # (optional; a mismatch at Run is reported, never silently accepted)}
     feature_files: list = field(default_factory=list)
     show_in_plots: bool = True
     required: bool = False  # fail the run if no annotation is available
@@ -93,7 +94,7 @@ class AnnotationConfig:
                 raise ConfigError(
                     f"annotations.feature_files[{i}] must be a mapping with 'path'"
                 )
-            unknown = set(rec) - {"path", "target", "reference"}
+            unknown = set(rec) - {"path", "target", "reference", "sha256"}
             if unknown:
                 raise ConfigError(
                     f"annotations.feature_files[{i}]: unknown keys {sorted(unknown)}"

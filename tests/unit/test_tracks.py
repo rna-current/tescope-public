@@ -31,13 +31,13 @@ class TestBedGraph:
 
     def test_rejects_overlaps(self, tmp_path):
         p = tmp_path / "bad.bedGraph"
-        p.write_text("chr1\t0\t10\t1.0\nchr1\t5\t15\t2.0\n")
+        p.write_text("chr1\t0\t10\t1.0\nchr1\t5\t15\t2.0\n", encoding="utf-8")
         with pytest.raises(BedGraphParseError, match="overlap"):
             open_bedgraph(str(p))
 
     def test_rejects_malformed(self, tmp_path):
         p = tmp_path / "bad2.bedGraph"
-        p.write_text("chr1\t0\tx\t1.0\n")
+        p.write_text("chr1\t0\tx\t1.0\n", encoding="utf-8")
         with pytest.raises(BedGraphParseError, match="bad2"):
             open_bedgraph(str(p))
 

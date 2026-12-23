@@ -4,13 +4,19 @@
 # OS installer (Inno Setup on Windows, .app/.dmg on macOS).
 
 import sys
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 block_cipher = None
 
 hidden = (
     collect_submodules("tescope")
-    + ["pybigtools", "matplotlib.backends.backend_qtagg", "matplotlib.backends.backend_agg"]
+    + ["pybigtools", "matplotlib.backends.backend_qtagg", "matplotlib.backends.backend_agg",
+       # figure export formats offered by the GUI. PyInstaller only bundles
+       # the matplotlib backends it sees imported; without these two, SVG
+       # and PDF export failed in the frozen app (0.2.1) while PNG worked.
+       "matplotlib.backends.backend_svg", "matplotlib.backends.backend_pdf",
+       # verified HTTPS for reference downloads (tescope.core.net)
+       "truststore", "certifi"]
 )
 try:
     import pyBigWig  # noqa: F401
@@ -18,14 +24,37 @@ try:
 except ImportError:
     pass
 
+# BAM/CRAM (Linux/macOS builds). The 0.2.2rc2 Linux bundle had no pysam at
+# all because the build environment was synced without the [bam] extra
+# (D02, 2026-12-15); the workflow now installs it on Linux/macOS and the
+# frozen --self-test fails when pysam cannot be loaded. Windows has no
+# pysam wheels: BAM stays unsupported there by policy.
+pysam_binaries = []
+if not sys.platform.startswith("win"):
+    try:
+        import pysam  # noqa: F401
+    except ImportError as e:
+        raise SystemExit(
+            "pysam is not installed in the build environment; sync with "
+            "--extra bam (Linux/macOS bundles must support BAM input): "
+            f"{e}")
+    from PyInstaller.utils.hooks import collect_dynamic_libs
+
+    hidden += collect_submodules("pysam")
+    pysam_binaries = collect_dynamic_libs("pysam")
+
 a = Analysis(
     ["tescope_gui_launcher.py"],
     pathex=[],
-    binaries=[],
+    binaries=pysam_binaries,
     # approved TEscope branding (window icon + About logo); resolved by
     # tescope.gui.theme.icons._branding_dir() via sys._MEIPASS when frozen
-    datas=[("../src/tescope/gui/theme/branding",
+    datas=collect_data_files("certifi") + [
+           ("../src/tescope/gui/theme/branding",
             "tescope/gui/theme/branding"),
+           # combo/spin arrow chevrons referenced by the theme stylesheet
+           ("../src/tescope/gui/theme/controls",
+            "tescope/gui/theme/controls"),
            # offline About/Help resources (license, citation, help)
            ("../src/tescope/resources", "tescope/resources")],
     hiddenimports=hidden,

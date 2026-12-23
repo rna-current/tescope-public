@@ -396,7 +396,7 @@ class TestConfigRoundtrip:
 
         p = tmp_path / "old.yaml"
         p.write_text(f"assembly: testasm\nrepeat: {{name: TST1}}\n"
-                     f"tracks:\n  - file: {golden_dir['bigwig']}\n")
+                     f"tracks:\n  - file: {golden_dir['bigwig']}\n", encoding="utf-8")
         cfg = load_config(p)
         assert cfg.style.representation == "line"
         assert cfg.style.smoothing_method == "none"

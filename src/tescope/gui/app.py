@@ -6,6 +6,17 @@ import sys
 
 
 def main() -> int:
+    # packaged-app diagnostic (no window): TEscope --self-test <dir> [--network]
+    from ..selftest import main_from_argv
+
+    rc = main_from_argv(sys.argv[1:])
+    if rc is not None:
+        return rc
+    # frozen Linux: programs we hand files/links to (xdg-open, gio) must
+    # use the host's libraries, not the bundle's (D03; see external.py)
+    from .external import restore_system_library_path
+
+    restore_system_library_path()
     try:
         from PySide6.QtCore import QSettings
         from PySide6.QtWidgets import QApplication

@@ -28,7 +28,7 @@ change results.
 | Extra | Dependency | Locked | Purpose | License | Bundle notice requirement |
 |---|---|---|---|---|---|
 | `gui` | PySide6 (+Essentials/Addons, shiboken6) | 6.11.2 | desktop GUI | **LGPL-3.0-only** (of the LGPL/GPL tri-license) | YES — license texts must ship in binary bundles; dynamic linking only |
-| `bam` | pysam | 0.24.0 | BAM/CRAM coverage | MIT (htslib MIT/BSD) | none; POSIX only |
+| `bam` | pysam | 0.24.0 | BAM/CRAM coverage | MIT (htslib MIT/BSD) | POSIX only. **Open (LIC-01):** the Linux wheel vendors native libraries in `pysam.libs/` (OpenSSL 1.1.1k, libcurl, MIT Kerberos, libssh, OpenLDAP, Cyrus SASL, libidn2, libunistring and others) whose licence texts are not in the wheel metadata, so `collect_licenses.py` does not reproduce them; the macOS wheel's vendored libraries have not been inventoried. Source installs are unaffected (users obtain pysam from PyPI); a bundle that includes pysam needs these notices and a security review first |
 
 ## Build/dev only (never shipped as dependencies)
 
@@ -41,17 +41,23 @@ desktop bundles and is covered by the exception (noted in
 
 ## Icons and theme assets
 
-All GUI icons (application mark, track-kind badges) are original minimal
-SVGs authored for TEscope and MIT-licensed with the project
+All GUI icons (application mark, track-kind badges, combo-box/spin-box
+chevrons in `src/tescope/gui/theme/controls/`) are original minimal SVGs
+authored for TEscope and MIT-licensed with the project
 (`src/tescope/gui/theme/icons.py`); no external icon library is bundled.
+The approved branding artwork is described in `assets/branding/BRANDING.md`.
 The theme uses system fonts only.
 
 ## Binary-bundle obligations (implemented)
 
 Desktop bundles include a generated `THIRD-PARTY-NOTICES.txt`
 (`packaging/collect_licenses.py`) containing the license texts of every
-frozen package, which satisfies the PySide6/Qt LGPL-3.0 notice obligation
-under dynamic linking. Do not switch PySide6/Qt to static linking without
+frozen package, which covers the PySide6 LGPL-3.0 licence text under
+dynamic linking. Still open before any bundle is distributed (LIC-01):
+licence texts of native libraries vendored inside wheels without their own
+metadata (pysam, above), Qt's third-party attribution texts (not shipped
+in the PySide6 wheels), and how the corresponding source of the LGPL
+components is offered. Do not switch PySide6/Qt to static linking without
 a fresh license review.
 
 ## Audit conclusion

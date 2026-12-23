@@ -142,8 +142,8 @@ def test_selection_round_trip(result, tmp_path):
 def test_selection_import_reports_unknown_ids(result, tmp_path):
     p = tmp_path / "sel.yaml"
     export_selection(result, [f"{gd.CHROM}:10000-11000(+)"], str(p))
-    text = p.read_text().replace("10000-11000", "10001-11001")
-    p.write_text(text)
+    text = p.read_text(encoding="utf-8").replace("10000-11000", "10001-11001")
+    p.write_text(text, encoding="utf-8")
     valid, invalid, _ = import_selection(str(p), result)
     assert valid == [] and invalid == [f"{gd.CHROM}:10001-11001(+)"]
 
@@ -151,7 +151,7 @@ def test_selection_import_reports_unknown_ids(result, tmp_path):
 def test_selection_assembly_mismatch_fails(result, tmp_path):
     p = tmp_path / "sel.yaml"
     export_selection(result, [f"{gd.CHROM}:10000-11000(+)"], str(p))
-    p.write_text(p.read_text().replace("assembly: testasm", "assembly: hg38"))
+    p.write_text(p.read_text(encoding="utf-8").replace("assembly: testasm", "assembly: hg38"), encoding="utf-8")
     from tescope.core.loci import SelectionError
 
     with pytest.raises(SelectionError):
@@ -170,7 +170,8 @@ def _write_estimates(tmp_path, body, header_extra=""):
         "# units: fragments\n"
         "# total_includes_unique: true\n"
         f"{header_extra}"
-        "locus_id\ttotal\tunique\tscore\n" + body
+        "locus_id\ttotal\tunique\tscore\n" + body,
+        encoding="utf-8",
     )
     return str(p)
 
@@ -206,7 +207,8 @@ def test_estimates_require_semantics_directives(tmp_path):
     p = tmp_path / "bad.tsv"
     p.write_text(
         "# tescope-locus-estimates v1\n# assay: RNA-seq\n"
-        "locus_id\ttotal\nchr1:1-2(+)\t5\n"
+        "locus_id\ttotal\nchr1:1-2(+)\t5\n",
+        encoding="utf-8",
     )
     with pytest.raises(EstimateError, match="units"):
         load_estimates(str(p))
@@ -239,7 +241,7 @@ def test_run_analysis_fails_loudly_on_bad_estimate_file(
     golden_dir, golden_store, tmp_path
 ):
     bad = tmp_path / "bad.tsv"
-    bad.write_text("not an estimates file\n")
+    bad.write_text("not an estimates file\n", encoding="utf-8")
     cfg = make_config(golden_dir)
     cfg.loci.estimates_file = str(bad)
     with pytest.raises(AnalysisError, match="estimate"):

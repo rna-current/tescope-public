@@ -11,9 +11,65 @@ Usage (after `uv sync --extra gui`, before/after PyInstaller):
 
 from __future__ import annotations
 
+import re
 import sys
 from importlib.metadata import distributions
 from pathlib import Path
+
+
+class NoticeTextError(RuntimeError):
+    """A licence text could not be reproduced exactly."""
+
+
+def read_license_text(path: Path) -> str:
+    """The licence file's text exactly as its package ships it.
+
+    Decoded explicitly as UTF-8 (a UTF-8 byte-order mark is dropped; UTF-16
+    with a BOM is accepted). rc4 used ``read_text(errors="replace")`` with
+    the build machine's locale encoding: on the Windows runner (cp1252) the
+    UTF-8 curly quotes of the CC0 text became mojibake plus seven U+FFFD
+    (RC4-04). Undecodable bytes are an ERROR here, never replaced: legal
+    text is not guessed or silently altered.
+    """
+    raw = Path(path).read_bytes()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16")
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError as e:
+        raise NoticeTextError(
+            f"{path}: licence text is not valid UTF-8 ({e}); refusing to "
+            "guess its encoding — review this file manually") from None
+
+
+# UTF-8 bytes shown through cp1252/latin-1 (e.g. "â€œ" for a curly quote)
+_MOJIBAKE = re.compile(
+    "[\u00c2-\u00f4][\u0080-\u00bf\u0152\u0153\u0160\u0161\u0178\u017d"
+    "\u017e\u0192\u02c6\u02dc\u2013\u2014\u2018-\u201e\u2020-\u2022"
+    "\u2026\u2030\u2039\u203a\u20ac\u2122\ufffd]+")
+
+
+def notice_text_problems(text: str) -> list[str]:
+    """Replacement characters or mojibake in generated notices."""
+    problems = []
+    n = text.count("\ufffd")
+    if n:
+        problems.append(f"{n} U+FFFD replacement character(s)")
+    for m in _MOJIBAKE.finditer(text):
+        run = m.group(0)
+        try:
+            run.replace("\ufffd", "\x9d").encode("cp1252", errors="strict")
+            is_moj = True
+        except UnicodeEncodeError:
+            try:
+                run.encode("latin-1")
+                is_moj = True
+            except UnicodeEncodeError:
+                is_moj = False
+        if is_moj:
+            line = text.count("\n", 0, m.start()) + 1
+            problems.append(f"line {line}: mojibake {run!r}")
+    return problems
 
 EXCLUDE = {
     # build/dev-only tools, not frozen into the application bundle
@@ -67,7 +123,7 @@ def main() -> None:
                 fname = f.name.lower()
                 if "license" in fname or "copying" in fname or fname == "notice":
                     try:
-                        texts.append(Path(d.locate_file(f)).read_text(errors="replace"))
+                        texts.append(read_license_text(Path(d.locate_file(f))))
                     except OSError:
                         pass
         if texts:
@@ -76,8 +132,19 @@ def main() -> None:
             parts.append(lic)
         else:
             parts.append(f"(license: {lic or 'see project metadata'})")
+    text = "\n".join(parts)
+    problems = notice_text_problems(text)
+    if problems:
+        raise NoticeTextError("generated notices are not exact:\n  "
+                              + "\n  ".join(problems[:20]))
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text("\n".join(parts), encoding="utf-8")
+    # UTF-8, no newline translation: TEscope's own text is LF on every OS
+    # (rc4 wrote CRLF on Windows in text mode); each licence file keeps the
+    # line ends it ships with (some Windows wheels ship CRLF licence files)
+    out.write_text(text, encoding="utf-8", newline="\n")
+    # re-read the written bytes: what ships must decode back to the same text
+    if out.read_bytes().decode("utf-8") != text:
+        raise NoticeTextError(f"{out}: written bytes do not round-trip")
     n = sum(1 for p in parts if p.startswith("\n" + "=" * 72))
     print(f"wrote {out} ({n} packages)")
 

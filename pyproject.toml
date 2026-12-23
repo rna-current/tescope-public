@@ -4,10 +4,16 @@ build-backend = "hatchling.build"
 
 [project]
 name = "tescope"
-version = "0.2.1"
+version = "0.2.2"
 description = "Fragment-aware visualization and aggregation of genomic signals on transposable element consensus coordinates"
 readme = "README.md"
-requires-python = ">=3.10"
+# Upper bound (MAC-01): pybigtools 0.3.0, a core dependency, publishes wheels
+# only for CPython 3.10-3.13 and its PyO3 0.22 sdist does not build on newer
+# interpreters, so uv picking Python 3.15 failed. Raise the bound only after
+# every binary dependency ships wheels for the new version (see
+# tests/unit/test_python_support.py). The default interpreter is pinned in
+# .python-version.
+requires-python = ">=3.10,<3.14"
 license = { text = "MIT" }
 authors = [{ name = "Hongseok Ha" }]
 keywords = [
@@ -39,6 +45,10 @@ dependencies = [
     "click>=8.1",
     "matplotlib>=3.7",
     "platformdirs>=3.0",
+    # verified HTTPS for reference downloads in frozen builds: the OS
+    # verifier first, the Mozilla bundle as fallback (tescope.core.net)
+    "truststore>=0.9",
+    "certifi>=2024.2.2",
     # bigWig backends: pybigtools ships wheels for Linux/macOS/Windows
     # (incl. arm64) and is the portable backend; pyBigWig publishes only
     # manylinux wheels, so it is a Linux-only additional backend (building

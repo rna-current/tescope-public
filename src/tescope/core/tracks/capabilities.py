@@ -27,7 +27,6 @@ _NOT_CONTINUOUS_SMOOTH = (
     "Smoothing applies to continuous signal profiles; this track produces "
     "interval/point occurrence output."
 )
-_NO_PYSAM = "BAM/CRAM support requires the pysam extra (unavailable on Windows)."
 
 # how many reads to inspect when probing BAM tags
 _PROBE_READS = 200
@@ -96,9 +95,12 @@ def probe_capabilities(path: str, kind: str | None = None,
         except ImportError:
             pysam_ok = False
         if not pysam_ok:
-            reasons["mapping_classification"] = _NO_PYSAM
-            reasons["mapq"] = _NO_PYSAM
-            reasons["nh_tag"] = _NO_PYSAM
+            from .bam import bam_unavailable_message
+
+            why = bam_unavailable_message()
+            reasons["mapping_classification"] = why
+            reasons["mapq"] = why
+            reasons["nh_tag"] = why
         elif not has_nh:
             reasons["nh_tag"] = _NO_NH_REASON
         return TrackCapabilities(

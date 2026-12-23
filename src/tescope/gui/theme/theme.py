@@ -10,8 +10,11 @@ Architecture:
   themes stay structurally identical.
 - ``apply_theme(app, name)``: sets the Fusion base style (consistent
   cross-platform rendering), a token-matched ``QPalette`` (drives the
-  native Fusion checkbox/combo indicators, which we intentionally do not
-  repaint with images), and the generated stylesheet.
+  native Fusion checkbox indicators, which we intentionally do not
+  repaint with images), and the generated stylesheet. Combo-box and
+  spin-box arrows are the exception: Qt draws none once their
+  sub-controls are styled, so the stylesheet points them at the small
+  project-owned chevrons in ``controls/``.
 - ``name`` may be ``"light"``, ``"dark"`` or ``"system"`` (resolved via
   Qt's color-scheme hint, falling back to light).
 
@@ -25,6 +28,9 @@ Widget hooks used by the QSS (set in widget code, semantics unchanged):
 """
 
 from __future__ import annotations
+
+import sys
+from pathlib import Path
 
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication, QStyleFactory
@@ -74,6 +80,7 @@ LIGHT: dict[str, str] = {
     "table_header": "#F2F1EE",
     "radius": "4px",
     "control_h": "25px",
+    "arrow_set": "light",       # controls/chevron-*-light*.svg
 }
 
 DARK: dict[str, str] = {
@@ -107,6 +114,7 @@ DARK: dict[str, str] = {
     "table_header": "#2B2E32",
     "radius": "4px",
     "control_h": "25px",
+    "arrow_set": "dark",       # controls/chevron-*-dark*.svg
 }
 
 
@@ -167,7 +175,26 @@ def build_palette(t: dict[str, str]) -> QPalette:
 # --------------------------------------------------------------------------
 
 
+def _controls_dir() -> Path:
+    """Locate the combo/spin arrow images in source and frozen runs."""
+    if getattr(sys, "frozen", False):  # PyInstaller bundle
+        return (Path(getattr(sys, "_MEIPASS", "."))
+                / "tescope/gui/theme/controls")
+    return Path(__file__).resolve().parent / "controls"
+
+
+def arrow_image(t: dict[str, str], direction: str, disabled: bool = False) -> str:
+    """Path (forward slashes, as QSS expects) of a themed chevron image."""
+    name = f"chevron-{direction}-{t['arrow_set']}"
+    if disabled:
+        name += "-disabled"
+    return (_controls_dir() / f"{name}.svg").as_posix()
+
+
 def build_qss(t: dict[str, str]) -> str:
+    down, up = arrow_image(t, "down"), arrow_image(t, "up")
+    down_off = arrow_image(t, "down", disabled=True)
+    up_off = arrow_image(t, "up", disabled=True)
     return f"""
 /* ===== base ============================================================ */
 QWidget {{
@@ -300,6 +327,11 @@ QComboBox::drop-down {{
     border: none;
     width: 22px;
 }}
+/* Styling ::drop-down and the spin buttons removes Qt's own arrows, which
+   left combo boxes looking like text fields and the spin steppers
+   invisible (OBS-ARROWS); draw themed chevrons instead. */
+QComboBox::down-arrow {{ image: url("{down}"); width: 10px; height: 6px; }}
+QComboBox::down-arrow:disabled {{ image: url("{down_off}"); }}
 QComboBox QAbstractItemView {{
     background: {t["surface_alt"]};
     border: 1px solid {t["border_strong"]};
@@ -312,6 +344,20 @@ QSpinBox::down-button, QDoubleSpinBox::down-button {{
     width: 16px;
     border: none;
     background: transparent;
+}}
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
+    image: url("{up}"); width: 8px; height: 5px;
+}}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
+    image: url("{down}"); width: 8px; height: 5px;
+}}
+QSpinBox::up-arrow:disabled, QDoubleSpinBox::up-arrow:disabled,
+QSpinBox::up-arrow:off, QDoubleSpinBox::up-arrow:off {{
+    image: url("{up_off}");
+}}
+QSpinBox::down-arrow:disabled, QDoubleSpinBox::down-arrow:disabled,
+QSpinBox::down-arrow:off, QDoubleSpinBox::down-arrow:off {{
+    image: url("{down_off}");
 }}
 QCheckBox {{ spacing: 7px; min-height: 22px; }}
 QCheckBox:disabled {{ color: {t["text_disabled"]}; }}
@@ -401,7 +447,12 @@ QMenu::separator {{
     margin: 4px 8px;
 }}
 QToolBar {{
-    background: transparent;
+    /* Opaque, never transparent: matplotlib's Qt toolbar picks black or
+       white icons from palette(backgroundRole).value() < 128, and a
+       transparent background reads as value 0, i.e. "dark", which drew
+       white icons on the light theme (MAC-02). The only QToolBar is the
+       plot navigation toolbar inside #canvasFrame, so use its colour. */
+    background: {t["surface"]};
     border: none;
     spacing: 2px;
     padding: 2px 0px;

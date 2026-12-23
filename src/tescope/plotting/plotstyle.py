@@ -49,6 +49,14 @@ BANDS = ("sem", "iqr", "none")
 HEATMAP_SORTS = ("cons_start", "genome_length", "consensus_coverage", "total_signal")
 
 LINE_STYLES = ("solid", "dashed", "dotted", "dashdot")
+FONT_WEIGHTS = ("normal", "bold")
+FONT_STYLES = ("normal", "italic")
+DEFAULT_TEXT_COLOR = "#000000"
+# rc keys that carry the figure-level text color (tick MARKS keep their
+# own color; series, annotation-lane and heatmap colors are separate)
+_TEXT_COLOR_KEYS = ("text.color", "axes.labelcolor", "axes.titlecolor",
+                    "xtick.labelcolor", "ytick.labelcolor",
+                    "legend.labelcolor")
 
 LEGEND_POSITIONS = (
     "best",
@@ -190,6 +198,9 @@ _PRESET_RESET_OVERLAY: dict[str, dict] = {
 }
 
 
+FEATURE_COLOR_MODES = ("feature", "lane")
+
+
 @dataclass
 class PlotStyleConfig:
     """Serializable plot style. All fields optional; empty/zero = preset
@@ -206,6 +217,13 @@ class PlotStyleConfig:
     tick_size: float = 0.0
     legend_size: float = 0.0
     annotation_size: float = 0.0
+    # figure-level text appearance (all figure text; sizes stay per role).
+    # "" / "normal" = TEscope default (Arial-first chain, black, upright),
+    # so configs without these keys render exactly as before.
+    font_family: str = ""  # "" = Auto (Arial -> Liberation Sans -> ...)
+    font_weight: str = "normal"  # normal | bold
+    font_style: str = "normal"  # normal | italic
+    text_color: str = ""  # "" = default black; independent of series colors
     # presentation text ("" = TEscope's default semantics)
     title: str = ""
     x_label: str = ""
@@ -251,6 +269,12 @@ class PlotStyleConfig:
     annotation_border_width: float = 0.8
     database_lane_color: str = ""  # "" = default #C7DAE3
     user_lane_color: str = ""  # "" = default #EBDDC3
+    # feature strip: "feature" = one restrained tint per feature (in
+    # consensus order within each origin lane); "lane" = one color per
+    # origin lane (database / user-defined lane colors above)
+    feature_colors: str = "feature"
+    # small provenance line above the strip (lane origin, file, source)
+    feature_caption: bool = True
     # heatmap (display only — never rescales the underlying matrix)
     heatmap_cmap: str = "viridis"
     heatmap_vmin: float | None = None
@@ -266,6 +290,14 @@ class PlotStyleConfig:
             raise PlotStyleError(f"style.preset must be one of {PRESETS}")
         if self.palette not in PALETTES:
             raise PlotStyleError(f"style.palette must be one of {tuple(PALETTES)}")
+        if self.font_weight not in FONT_WEIGHTS:
+            raise PlotStyleError(f"style.font_weight must be one of {FONT_WEIGHTS}")
+        if self.font_style not in FONT_STYLES:
+            raise PlotStyleError(f"style.font_style must be one of {FONT_STYLES}")
+        if not isinstance(self.font_family, str):
+            raise PlotStyleError("style.font_family must be a font family name")
+        if self.text_color and not is_color_like(self.text_color):
+            raise PlotStyleError(f"style.text_color: invalid color {self.text_color!r}")
         if self.legend_position not in LEGEND_POSITIONS:
             raise PlotStyleError(
                 f"style.legend_position must be one of {LEGEND_POSITIONS}"
@@ -303,6 +335,9 @@ class PlotStyleConfig:
             v = getattr(self, name)
             if v and not is_color_like(v):
                 raise PlotStyleError(f"style.{name}: invalid color {v!r}")
+        if self.feature_colors not in FEATURE_COLOR_MODES:
+            raise PlotStyleError(
+                f"style.feature_colors must be one of {FEATURE_COLOR_MODES}")
         if (self.y_min is not None and self.y_max is not None
                 and self.y_max <= self.y_min):
             raise PlotStyleError("style.y_max must be > y_min")
@@ -372,9 +407,101 @@ class PlotStyleConfig:
     def series_alpha(self, label: str) -> float:
         return self.series_style(label).alpha
 
+    def family_status(self) -> str:
+        """auto | installed | not_installed | not_drawable (installed, but
+        the raster renderer puts no usable text on the canvas with it)."""
+        from .style import family_draws_text, is_family_available
+
+        if not self.font_family:
+            return "auto"
+        if not is_family_available(self.font_family):
+            return "not_installed"
+        if not family_draws_text(self.font_family, self.font_weight,
+                                 self.font_style):
+            return "not_drawable"
+        return "installed"
+
+    def font_families(self) -> list[str]:
+        """Declared family chain: the requested family first (kept even
+        when it is not installed here, so the request survives a round trip
+        through another OS), then TEscope's Arial-first chain with its
+        Korean/CJK glyph fallbacks. A family that is installed but cannot
+        be drawn by the renderer is left out, so screen and every export
+        use the same explicit fallback (never an unlabeled plot)."""
+        from .style import expect_missing_family, font_family_chain
+
+        chain = font_family_chain()
+        if not self.font_family:
+            return chain
+        expect_missing_family(self.font_family)
+        if self.family_status() == "not_drawable":
+            return chain
+        return [self.font_family, *[f for f in chain if f != self.font_family]]
+
+    def typography(self, fig=None) -> dict:
+        """Requested vs rendered figure typography (figure metadata,
+        schema 3; see docs/plot-style.md). ``fig``: also record which
+        fallback faces actually supplied which characters of its text."""
+        from .style import face_key, glyph_fallback_report, resolve_typography
+
+        status = self.family_status()
+        families = self.font_families()
+        res = resolve_typography(families, self.font_weight, self.font_style)
+        primary = res["primary"]
+        reason = {
+            "not_installed": "not installed on this computer",
+            "not_drawable": "installed, but the figure renderer cannot draw "
+                            "text with it on this computer",
+        }.get(status)
+        seen, candidates = set(), []
+        for f in res["glyph_fallback_faces"]:
+            k = face_key(f)
+            if k not in seen and k != face_key(primary):
+                seen.add(k)
+                candidates.append(f)
+        out = {
+            "schema": 3,
+            "requested_family": self.font_family or "Auto",
+            "requested_weight": self.font_weight,
+            "requested_style": self.font_style,
+            "declared_chain": families,
+            "requested_available": (status in ("installed", "not_drawable")
+                                    if self.font_family else None),
+            "requested_drawable": (status == "installed"
+                                   if self.font_family else None),
+            "family_fallback": {"used": reason is not None, "reason": reason},
+            "primary_font": primary,
+            "resolved_weight": primary.get("weight"),
+            "resolved_style": primary.get("style"),
+            "style_match": res["style_match"],
+            "glyph_fallback": {
+                "semantics": "faces after the primary are used ONLY for "
+                             "characters the primary face lacks (e.g. arrows, "
+                             "Korean); they are not the figure font",
+                "candidates": candidates,
+            },
+            # schema-1 (rc4) names, kept for readers of older metadata:
+            # weight/style = REQUESTED; effective_font = primary_font;
+            # fallback_used = family_fallback.used
+            "weight": self.font_weight,
+            "style": self.font_style,
+            "effective_font": primary,
+            "fallback_used": reason is not None,
+            "text_color": self.text_color or DEFAULT_TEXT_COLOR,
+        }
+        if fig is not None:
+            rep = glyph_fallback_report(fig)
+            out["primary_faces_in_figure"] = rep["primary_faces"]
+            out["glyph_fallback"]["used"] = rep["glyph_fallback_used"]
+            out["glyph_fallback"]["characters_without_glyph"] = (
+                rep["characters_without_glyph"])
+        return out
+
     def rc_overrides(self) -> dict:
-        """Merged into the base publication rc for this render only."""
-        return {
+        """Merged into the base publication rc for this render only.
+        Typography keys appear only when set, so the default look (and the
+        Arial-first declaration) is unchanged for existing projects."""
+        rc = {
             "axes.titlesize": self.font("title"),
             "axes.labelsize": self.font("label"),
             "xtick.labelsize": self.font("tick"),
@@ -382,6 +509,18 @@ class PlotStyleConfig:
             "legend.fontsize": self.font("legend"),
             "lines.linewidth": self.resolved_line_width(),
         }
+        if self.font_family:
+            rc["font.family"] = self.font_families()
+        if self.font_weight != "normal":
+            for key in ("font.weight", "axes.titleweight", "axes.labelweight",
+                        "figure.titleweight"):
+                rc[key] = self.font_weight
+        if self.font_style != "normal":
+            rc["font.style"] = self.font_style
+        if self.text_color:
+            for key in _TEXT_COLOR_KEYS:
+                rc[key] = self.text_color
+        return rc
 
     # -- (de)serialization -------------------------------------------------
 

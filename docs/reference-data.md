@@ -76,3 +76,14 @@ version changes), `hierarchy.npz`, `cons_lengths.tsv`, `chrom.sizes`,
 
 After `tescope reference fetch`, no network access is used. User signal
 data is never uploaded anywhere under any circumstances.
+
+## If the built-in download is not possible
+
+Offline machines, restrictive proxies or a certificate error do not
+block TEscope: download the `.fa.out.gz` file listed above with any
+browser and install it with **Import custom…** (GUI) or
+`tescope reference add --assembly <name> --repeatmasker <file>`. The
+parsed result is identical to the built-in download; the provenance
+records the file's path and MD5 (and, for built-in downloads, which
+certificate source verified the server). Certificate verification is
+never disabled.

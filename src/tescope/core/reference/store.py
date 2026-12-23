@@ -72,14 +72,30 @@ def _md5(path: Path, chunk: int = 1 << 20) -> str:
 
 
 def _download(url: str, dest: Path, progress: ProgressCallback | None = None,
-              retries: int = 3, timeout: int = 60) -> None:
+              retries: int = 3, timeout: int = 60, backoff: float = 2.0) -> str:
+    """Download ``url`` to ``dest`` over verified TLS; returns the label of
+    the trust source that verified the server (provenance).
+
+    Transient network errors are retried with a growing pause. A
+    certificate-verification failure is NOT retried (it is deterministic
+    once both trust sources were tried) and verification is never
+    disabled; the error tells the user how to import the file manually.
+    """
+    import time
+
+    from ..net import TrustReport, describe_network_error, is_cert_failure, urlopen_verified
+
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
     last_err: Exception | None = None
-    for _attempt in range(retries):
+    attempts = 0
+    for attempt in range(retries):
+        attempts = attempt + 1
+        report = TrustReport()
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "TEscope"})
-            with urllib.request.urlopen(req, timeout=timeout) as resp, open(tmp, "wb") as out:
+            with urlopen_verified(req, timeout=timeout, report=report) as resp, \
+                    open(tmp, "wb") as out:
                 total = int(resp.headers.get("Content-Length") or 0)
                 done = 0
                 while True:
@@ -90,12 +106,29 @@ def _download(url: str, dest: Path, progress: ProgressCallback | None = None,
                     done += len(block)
                     if progress:
                         progress("download", done, total)
+                if total and done != total:
+                    raise OSError(
+                        f"incomplete download: {done} of {total} bytes received")
             os.replace(tmp, dest)
-            return
+            return report.source
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             last_err = e
             tmp.unlink(missing_ok=True)
-    raise ReferenceError(f"download failed after {retries} attempts: {url} ({last_err})")
+            if is_cert_failure(e):
+                break
+            if attempt + 1 < retries:
+                time.sleep(backoff * (attempt + 1))
+    raise ReferenceError(
+        f"Download failed after {attempts} attempt(s): {url}\n"
+        f"Reason: {last_err}\n\n"
+        f"{describe_network_error(last_err)}\n\n"
+        "You can install the same annotation without TEscope's downloader: "
+        "download the file above with a web browser, then use "
+        "\"Import custom…\" (GUI) or "
+        "`tescope reference add --assembly <name> --repeatmasker <file>` "
+        "and select the downloaded file. The imported file's MD5 is "
+        "recorded in the provenance."
+    )
 
 
 class ReferenceStore:
@@ -125,7 +158,7 @@ class ReferenceStore:
         p = self.assembly_dir(assembly) / "provenance.json"
         if not p.exists():
             raise ReferenceNotInstalledError(self._not_installed_msg(assembly))
-        return AnnotationProvenance.from_dict(json.loads(p.read_text()))
+        return AnnotationProvenance.from_dict(json.loads(p.read_text(encoding="utf-8")))
 
     def _not_installed_msg(self, assembly: str) -> str:
         if assembly in KNOWN_ASSEMBLIES:
@@ -157,7 +190,7 @@ class ReferenceStore:
         src_file = src_dir / os.path.basename(spec.rmsk_url)
         if progress:
             progress("download", 0, 0)
-        _download(spec.rmsk_url, src_file, progress)
+        trust = _download(spec.rmsk_url, src_file, progress)
         chrom_sizes = d / "chrom.sizes"
         try:
             _download(spec.chromsizes_url, chrom_sizes, progress)
@@ -171,6 +204,7 @@ class ReferenceStore:
             retrieved_at=AnnotationProvenance.now(),
             md5=_md5(src_file),
         )
+        prov.extra["tls_trust_source"] = trust
         self._install_from_source(assembly, src_file, prov, progress)
         return prov
 
@@ -234,7 +268,7 @@ class ReferenceStore:
         consensus_lengths(df).rename("cons_length").to_csv(
             d / "cons_lengths.tsv", sep="\t", header=True
         )
-        (d / "provenance.json").write_text(json.dumps(prov.to_dict(), indent=2))
+        (d / "provenance.json").write_text(json.dumps(prov.to_dict(), indent=2), encoding="utf-8")
         self._annotation_cache.pop(assembly, None)
 
     def remove(self, assembly: str) -> None:
@@ -291,7 +325,7 @@ class ReferenceStore:
         if not p.exists():
             return None
         out: dict[str, int] = {}
-        for line in p.read_text().splitlines():
+        for line in p.read_text(encoding="utf-8").splitlines():
             f = line.split()
             if len(f) >= 2:
                 out[f[0]] = int(f[1])

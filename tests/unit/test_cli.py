@@ -164,7 +164,8 @@ aggregation:
   statistic: mean
 filters:
   min_consensus_coverage: 0.5
-"""
+""",
+            encoding="utf-8",
         )
         out = tmp_path / "results"
         r = runner.invoke(
@@ -176,7 +177,7 @@ filters:
 
     def test_run_bad_config(self, runner, tmp_path):
         cfg = tmp_path / "bad.yaml"
-        cfg.write_text("assembly: hg38\n")  # missing repeat/tracks
+        cfg.write_text("assembly: hg38\n", encoding="utf-8")  # missing repeat/tracks
         r = runner.invoke(cli, ["run", str(cfg)])
         assert r.exit_code != 0
         assert "repeat" in r.output
@@ -189,7 +190,8 @@ filters:
         cfg = tmp_path / "analysis.yaml"
         cfg.write_text(
             "assembly: testasm\nrepeat:\n  name: TST1\n"
-            "tracks:\n  - file: sig.bedGraph\naggregation:\n  bin_size: 100\n"
+            "tracks:\n  - file: sig.bedGraph\naggregation:\n  bin_size: 100\n",
+            encoding="utf-8",
         )
         out = tmp_path / "res"
         r = runner.invoke(

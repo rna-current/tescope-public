@@ -104,9 +104,22 @@ remain after filtering" as a note).
 
 - **Style…** — the figure-style dialog: preset (screen/publication),
   palette, per-series colors (picker or hex) and line styles/widths,
-  typography, legend, grid, display ranges, annotation-lane and heatmap
-  appearance. Apply redraws live; everything saves into the project file
-  and reproduces headlessly. Rendering only — results never change.
+  typography (font family with Auto, bold/italic, text color with picker
+  or hex, per-role sizes), legend, grid, display ranges, annotation-lane
+  and heatmap appearance. Apply redraws the profile, heatmap and an
+  applied subset comparison live without re-running; everything saves
+  into the project file and reproduces headlessly. Rendering only —
+  results never change. Available only while a result is shown.
+- **Which result is shown** — the figure, tables and exports always
+  belong to the last successful run of the inputs shown on the left.
+  Choosing another reference or TE, opening a project, or a failed run
+  clears the result (export buttons are disabled until a run succeeds);
+  a run that finishes after its inputs were replaced is discarded.
+  Presentation changes (view, axis, normalisation, SEM, replicates,
+  style) keep it. After other input edits (filters, tracks, features,
+  sequence) without a rerun, every export asks for confirmation and
+  names the shown analysis; the exported `analysis.yaml` / `.figure.json`
+  always describe the shown result, never the edited panel.
 - **Export figure…** — PNG, SVG, PDF or TIFF, with a `.figure.json`
   reproducibility sidecar.
 - **Export data…** — writes every result table plus `qc.tsv` and

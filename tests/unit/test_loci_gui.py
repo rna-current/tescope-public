@@ -64,6 +64,61 @@ def test_loci_tab_populates_and_counts(qapp, result):
     assert "no subset applied" in tab.status.text()
 
 
+def test_loci_layout_keeps_controls_and_status_inside_short_view(qapp):
+    tab = LociTab()
+    tab.resize(760, 360)
+    tab.show()
+    for _ in range(4):
+        qapp.processEvents()
+
+    layout = tab.layout()
+    rows = [layout.itemAt(i).geometry() for i in range(layout.count())]
+    assert len(rows) == 4
+    assert all(row.top() >= 0 and row.bottom() < tab.height() for row in rows)
+    assert all(a.bottom() < b.top() for a, b in zip(rows, rows[1:]))
+    assert tab.actions_row.height() >= tab.actions_row.heightForWidth(
+        tab.actions_row.width())
+    assert tab.status.isVisibleTo(tab)
+    margins = layout.contentsMargins()
+    assert margins.top() <= 6 and margins.bottom() <= 6
+    tab.close()
+
+
+def test_loci_status_elides_long_export_path_but_keeps_tooltip(qapp):
+    """LT-02: a long export path stays on one elided line (full text in
+    the tooltip) and never takes height from the plot area."""
+    tab = LociTab()
+    tab.resize(760, 360)
+    tab.show()
+    for _ in range(4):
+        qapp.processEvents()
+    one_line = tab.status.height()
+    split_h = tab._split.height()
+
+    message = "Figure written to " + "C:/very/long/" * 12 + \
+        "subset.pdf (+ provenance sidecar)"
+    for text in ("Figure written to a.pdf (+ provenance sidecar)", message):
+        tab.status.setText(text)
+        for _ in range(4):
+            qapp.processEvents()
+        assert tab.status.text() == text
+        assert tab.status.toolTip() == text
+        assert tab.status.wordWrap() is False
+        assert tab.status.height() == one_line
+        assert tab._split.height() == split_h, text
+        assert tab.status.geometry().bottom() < tab.height()
+
+    # narrower and wider windows: still one line, plot area not displaced
+    for width in (520, 1400):
+        tab.resize(width, 360)
+        for _ in range(4):
+            qapp.processEvents()
+        assert tab.status.height() == one_line
+        assert tab.status.minimumSizeHint().width() == 0
+        assert tab._split.geometry().bottom() < tab.status.geometry().top()
+    tab.close()
+
+
 def test_model_numeric_sort_and_missing_display(qapp, result):
     model = LocusTableModel(result.locus_table())
     cov_col = next(i for i, (k, _h) in enumerate(model._cols)
@@ -162,10 +217,11 @@ def test_inspector_renders_strands_and_projection(qapp, result, golden_dir,
     cons.write_text(
         "# tescope-features v1\n# target: consensus\n# reference: TST1\n"
         "feature_id\tstart\tend\tlabel\ttype\n"
-        "D1\t100\t400\tdomainX\tdomain\n"
+        "D1\t100\t400\tdomainX\tdomain\n",
+        encoding="utf-8",
     )
     gen = tmp_path / "genes.bed"
-    gen.write_text(f"{gd.CHROM}\t9000\t9500\tneighborGene\t0\t+\n")
+    gen.write_text(f"{gd.CHROM}\t9000\t9500\tneighborGene\t0\t+\n", encoding="utf-8")
     cfg = AnalysisConfig(
         assembly="testasm",
         repeat=RepeatSelection(name="TST1"),
@@ -229,5 +285,5 @@ def test_toolbar_save_writes_provenance_sidecar(qapp, result, tmp_path,
     assert sidecar.exists(), "toolbar Save must write the provenance sidecar"
     import json
 
-    doc = json.loads(sidecar.read_text())
+    doc = json.loads(sidecar.read_text(encoding="utf-8"))
     assert doc["config"]["repeat"]["name"] == "TST1"

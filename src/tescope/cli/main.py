@@ -556,6 +556,20 @@ def profile_cmd(genome, te_name, signals, peaks, points, min_length,
     _execute(config, Path(out_dir), no_figures, cache_dir)
 
 
+@cli.command("self-test")
+@click.argument("out_dir", type=click.Path(file_okay=False))
+@click.option("--network", is_flag=True,
+              help="Also make one verified HTTPS request to the reference server.")
+def self_test_cmd(out_dir, network):
+    """Check figure-export backends and TLS trust sources of this
+    installation; writes OUT_DIR/selftest.json (exit code 0 = all passed)."""
+    from ..selftest import run_selftest
+
+    rc = run_selftest(out_dir, network=network)
+    click.echo(Path(out_dir, "selftest.json").read_text(encoding="utf-8"))
+    raise SystemExit(rc)
+
+
 @cli.command("gui")
 def gui_cmd():
     """Launch the TEscope desktop GUI (requires the [gui] extra)."""
